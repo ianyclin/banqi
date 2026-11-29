@@ -35,6 +35,7 @@
     level: 3,         // 電腦的等級（1–7，ai.js 的 LEVELS）
     thinking: null,   // 電腦在想：{ nodes, depth }（畫在電腦那條）
     aiLog: [],        // 測試用：電腦每一步（只在 ?test=1 時記）
+    egLog: [],        // 測試用：轉給 AI Worker 的殘局表（實驗旗標 egtb；只在 ?test=1 時記）
     pid: null,        // 這盤記在哪個帳號（開局時的帳號；接著下時照存的）
     gameTs: 0,        // 開局時間＝紀錄的 ts（去重鍵）
     recAt: null,      // 這個視窗自己記的那一筆紀錄的 at（另一個視窗結束同一盤時分得出來）
@@ -132,22 +133,32 @@
   // 一般網頁：new Worker('ai-worker.js')（裡面 importScripts engine.js、ai.js）；單一檔案版：inline 時放了 window.BANQI_WORKER_SRC（三支原始碼），接成 Blob 開。
   // new Worker 丟錯（例如 file:// 不給開）或 Worker 載入失敗、算到一半出錯：改在主執行緒算（會卡畫面一下，但棋下得下去）。
   // 取消＝terminate（認輸、回首頁、新局）；下一次要算時再開一個。
+  // 事件只理「目前這一個」Worker 的：還在載入（importScripts）時被 terminate 的舊 Worker，Chromium 之後還會送一個 error 事件，
+  // 那不是載入失敗，不能因此以後都在主執行緒算。terminate 以前也先拆掉處理函式（dropWorker）
+  function dropWorker(w) {
+    w.onmessage = null;
+    w.onerror = function (e) { if (e && e.preventDefault) e.preventDefault(); }; // 晚到的 error 吞掉，不當成頁面上的錯誤
+    try { w.terminate(); } catch (e) { /* ignore */ }
+  }
   var AI = {
     worker: null, broken: false, id: 0, pending: null,
     test: { nodes: {} }, // 測試小門：把某一級的節點預算調小（{ 6: 3000 }）
     make: function () {
       if (this.worker || this.broken) return this.worker;
-      var me = this, src = window.BANQI_WORKER_SRC;
+      var me = this, src = window.BANQI_WORKER_SRC, w;
       try {
-        this.worker = src ? new Worker(URL.createObjectURL(new Blob(src, { type: 'text/javascript' }))) : new Worker(vurl('ai-worker.js'));
-      } catch (e) { this.broken = true; this.worker = null; return null; }
-      this.worker.onmessage = function (e) { me.onMessage(e.data || {}); };
-      this.worker.onerror = function (e) { if (e && e.preventDefault) e.preventDefault(); me.fail(); };
+        w = src ? new Worker(URL.createObjectURL(new Blob(src, { type: 'text/javascript' }))) : new Worker(vurl('ai-worker.js'));
+      } catch (e) { this.broken = true; this.worker = null; EGW.idle(); return null; } // 以後在主執行緒算、不查表：殘局庫的 Worker 不用再解
+      this.worker = w;
+      w.onmessage = function (e) { if (me.worker === w) me.onMessage(e.data || {}); };
+      w.onerror = function (e) { if (e && e.preventDefault) e.preventDefault(); if (me.worker === w) me.fail(); };
+      EGW.resync(); // 實驗旗標 egtb：對局中途重開的 Worker 是空的，這一盤轉過的表重新要一次（沒有旗標、還沒轉過表時什麼都不做）
       return this.worker;
     },
     // main＝在主執行緒算（Worker 用不了）：節點預算最多到第 6 級的（神將 100 萬會卡畫面好幾秒、開場字卡也會停住），其他照舊
     opts: function (level, seed, mode, main) {
       var o = { level: level, seed: seed, mode: mode };
+      if (EXP.egtb && level === SJ_LEVEL) o.features = { egtb: true }; // 實驗旗標 ?exp=egtb：神將查殘局庫（沒有旗標時 o 跟原來一樣）
       if (this.test.nodes[level] !== undefined) o.nodes = this.test.nodes[level];
       else if (main && levelInfo(level).nodes > levelInfo(6).nodes) o.nodes = levelInfo(6).nodes;
       return o;
@@ -158,7 +169,14 @@
       if (!w) { this.runMain(); return; }
       var o = this.opts(level, seed, view.mode), msg = { type: 'think', id: this.pending.id, view: view, level: o.level, seed: o.seed, mode: o.mode };
       if (o.nodes !== undefined) msg.nodes = o.nodes;
+      if (o.features) msg.features = o.features;
       w.postMessage(msg);
+    },
+    // 殘局庫的表（EGW 轉來的）：交給 Worker 存（transfer，主執行緒不留）。Worker 用不了（在主執行緒算）就丟掉
+    table: function (d) {
+      var w = this.make();
+      if (!w) return;
+      w.postMessage({ type: 'table', name: d.name, bytes: d.bytes, maxDesc: d.maxDesc }, [d.bytes.buffer]);
     },
     onMessage: function (d) {
       if (d.type === 'hello') { seenVersion('worker', d.version); return; } // Worker 啟動時回報的版本號（有新版本）；沒有 id
@@ -170,8 +188,9 @@
     },
     // Worker 用不了：關掉、以後都在主執行緒算，這一步也在主執行緒重算
     fail: function () {
-      if (this.worker) { try { this.worker.terminate(); } catch (e) { /* ignore */ } }
+      if (this.worker) dropWorker(this.worker);
       this.worker = null; this.broken = true;
+      EGW.idle(); // 以後在主執行緒算、不查表：殘局庫的 Worker 不用再解，晚到的表也丟掉
       this.runMain();
     },
     runMain: function () {
@@ -188,13 +207,85 @@
     },
     cancel: function () {
       this.pending = null;
-      if (this.worker) { this.worker.terminate(); this.worker = null; }
+      if (this.worker) { dropWorker(this.worker); this.worker = null; }
     }
   };
   function levelInfo(id) {
     for (var i = 0; i < AIX.LEVELS.length; i++) if (AIX.LEVELS[i].id === id) return AIX.LEVELS[i];
     return AIX.LEVELS[0];
   }
+
+  // ------------------------------------------------------------ 實驗旗標（2026-11-27）：網址帶 ?exp=egtb，或 banqi.settings.v1 的 exp 是 'egtb'
+  // （兩處都可以用逗號寫好幾個）。現在只有 egtb：神將（第 7 級）思考時多帶 features: { egtb: true }，背景另開 egtb-worker.js 解殘局表。
+  // 沒有旗標時這一段什麼都不做：不開 egtb-worker.js、不載 egtb.js、送給 ai-worker.js 的訊息跟原來一樣
+  var EXP = (function () {
+    var o = {}, m = /[?&]exp=([^&#]*)/.exec(location.search), list = [];
+    if (m) { try { list = list.concat(decodeURIComponent(m[1]).split(',')); } catch (e) { /* 壞掉的網址：不理 */ } }
+    var st = loadSettings().exp;
+    if (typeof st === 'string') list = list.concat(st.split(','));
+    list.forEach(function (k) { if (k === 'egtb') o.egtb = true; });
+    return o;
+  })();
+  // 殘局庫的背景 Worker（egtb-worker.js）。只當轉送站：每走完一手（next）把公開局面送去（want），它解好的表轉給 AI 的 Worker（AI.table），
+  // 主執行緒不留副本。條件（旗標開著、經典、禁止長捉關、對手是查殘局庫的那一級、AI 在 Worker 裡算）不成立就不建立。
+  // game：每盤加一（這一盤不再要表時也加一，見 idle），want 帶著、表照當時的 want 帶回來；換盤後才到的上一盤的表丟掉。出錯就不再用（棋照下，只是不查表）
+  var EGW = {
+    worker: null, broken: false, game: 0,
+    fed: -1, // 最後一次把表轉給 AI 的 Worker 時的 game（見 resync）
+    on: function () {
+      var s = G.state, f = AI.opts(G.level).features, eg = !!(f && f.egtb) || !!levelInfo(G.level).features.egtb; // 這一級查不查殘局庫
+      return !!(EXP.egtb && s && G.bot !== null && s.mode === 'classic' && !s.noChase && eg && !AI.broken && !window.BANQI_WORKER_SRC && !this.broken);
+    },
+    make: function () {
+      if (this.worker || this.broken) return this.worker;
+      var me = this, w;
+      try { w = new Worker(vurl('egtb-worker.js')); } catch (e) { this.broken = true; this.worker = null; return null; }
+      this.worker = w;
+      w.onmessage = function (e) { if (me.worker === w) me.onMessage(e.data || {}); }; // 只理目前這一個（同 AI.make）
+      w.onerror = function (e) { if (e && e.preventDefault) e.preventDefault(); if (me.worker === w) me.stop(); };
+      return w;
+    },
+    want: function () {
+      if (!this.on()) return;
+      var w = this.make();
+      if (!w) return;
+      var P = AIX.DEFAULT_PARAMS;
+      w.postMessage({ type: 'want', view: E.publicView(G.state), cfg: { maxP: P.egMaxP, maxEntries: P.egMaxEntries, look: P.egLook }, game: this.game });
+    },
+    onMessage: function (d) {
+      if (d.type === 'error') { console.error('殘局庫出錯：' + d.name + '：' + d.message); return; }
+      if (d.type !== 'table' || d.game !== this.game || !(d.bytes instanceof Uint8Array)) return;
+      if (TEST) G.egLog.push({ name: d.name, size: d.bytes.length, maxDesc: d.maxDesc, at: Date.now() });
+      // 轉完才記（記的是轉以前的 game）：這一盤第一張表把 AI 的 Worker 開出來時 fed 還不是這一盤的，不重新同步；
+      // AI.table 開出新的 Worker、重新同步換了 game 時，這一張也不算新的 game 轉過的
+      var g = this.game;
+      AI.table(d);
+      this.fed = g;
+    },
+    // AI 的 Worker 在對局中途重開（以後的悔棋、取消思考會走到；AI.make 每開一個新的就叫這裡）：新的 Worker 是空的，egtb-worker 記得這一盤送過哪些、
+    // 不重送，主執行緒也沒留副本——所以這一盤已經轉過表（fed＝game）時重新同步：game 加一（還在路上的舊表丟掉）、reset、照目前局面再 want 一次。
+    // 開局、接著下（newGame 換過 game、還沒轉過表）、這一盤第一張表把 AI 的 Worker 開出來時 fed 都不是這一盤的，不會重解
+    resync: function () {
+      if (this.fed !== this.game || !this.on() || G.state.result) return;
+      this.idle();
+      this.want();
+    },
+    // 新的一盤（開局、接著下）：上一盤的表作廢，Worker 清快取
+    newGame: function () {
+      this.game++;
+      if (this.worker) this.worker.postMessage({ type: 'reset' });
+    },
+    // 這一盤不再要表（終局、認輸、回首頁、別的視窗接手、AI 改在主執行緒算）：game 加一（晚到的表對不上、丟掉，不會再把 AI 的 Worker 開出來），
+    // Worker 清掉待解清單、不再解。沒有 Worker（沒有旗標、條件不成立）時只是 game 加一
+    idle: function () {
+      this.game++;
+      if (this.worker) this.worker.postMessage({ type: 'reset' });
+    },
+    stop: function () {
+      if (this.worker) dropWorker(this.worker);
+      this.worker = null; this.broken = true;
+    }
+  };
 
   // ------------------------------------------------------------ 小工具
   function isHuman(p) { return G.bot === null || p !== G.bot; }
@@ -913,6 +1004,7 @@
   function next() {
     var s = G.state;
     if (!s.result) saveResume(); // 每走一步就存（接著下）
+    if (!s.result) EGW.want(); // 實驗旗標 egtb：局面送去背景解殘局表（條件不成立時什麼都不做）
     if (s.result) { G.busy = true; render(); later(MS.end, function () { endGame(s.result); }); return; }
     if (G.bot !== null && s.turn === G.bot) {
       G.busy = true; // 電腦在想：點棋盤沒有反應（也不搖）
@@ -945,6 +1037,7 @@
           var legal = E.legalMoves(G.state), m = null;
           for (var i = 0; i < legal.length; i++) if (r.move && sameMove(legal[i], r.move)) { m = legal[i]; break; }
           if (TEST) G.aiLog.push({ move: r.move, legal: !!m, chain: !!G.state.chain, at: Date.now(), ms: r.ms, depth: r.depth, nodes: r.nodes, reason: r.reason, level: G.level, card: !!G.card });
+          if (TEST && r.eg) G.aiLog[G.aiLog.length - 1].eg = r.eg; // 實驗旗標 egtb：這次思考的探測、查到次數與註冊了幾張表
           if (!m) { console.error('電腦選的步不合法：' + JSON.stringify(r.move)); m = legal[0]; }
           step(m, false);
         }
@@ -974,6 +1067,7 @@
     G.bot = o.opponent === 'bot' ? 1 - G.me : null;
     G.level = Number(o.level) || G.set.level;
     AI.cancel(); // 新局：上一盤還在算的丟掉
+    EGW.newGame();
     G.thinking = null;
     var opts = { mode: o.mode, drawPlies: o.drawPlies, noChase: !!o.noChase }; // 禁止長捉：舊的存檔、測試小門沒帶＝關
     if (o.layout) opts.layout = o.layout; // 只有測試小門會傳
@@ -1007,6 +1101,7 @@
 
   function endGame(res) {
     G.gen++;
+    EGW.idle(); // 實驗旗標 egtb：這一盤不再解表、晚到的表丟掉
     stopCard();
     G.over = res;
     G.busy = false;
@@ -1154,6 +1249,7 @@
     holdCancel('top'); holdCancel('bottom');
     disarmResign();
     AI.cancel(); G.thinking = null; // 電腦還在想就停掉
+    EGW.idle();
     // 按的是哪一條，就是那一條的人認輸（跟電腦下只有下面那條＝你）
     var loser = k === 'bottom' ? G.me : 1 - G.me;
     G.shown = null;
@@ -1177,6 +1273,7 @@
       G.gen++;
       stopCard();
       AI.cancel(); G.thinking = null;
+      EGW.idle();
       $('endOverlay').hidden = true;
       document.body.classList.remove('end-revealed');
       $('toast').hidden = true;
@@ -1628,6 +1725,7 @@
     var o = r.o;
     G.gen++;
     AI.cancel(); G.thinking = null;
+    EGW.newGame();
     ['mode', 'opponent', 'first'].forEach(function (k) { if (o.setup[k] != null) check(k, o.setup[k]); });
     if (o.setup.level != null) setLevelUI(Number(o.setup.level)); // 等級滑桿也停到這一盤的等級（不寫進設定）
     readSetup(); // 開始頁的等級卡、「我」按鈕的字跟著剛勾的那一項（回首頁才看得到）；readSetup 不存設定、不改 G.set
@@ -1663,6 +1761,7 @@
     G.gen++;
     stopCard();
     AI.cancel(); G.thinking = null;
+    EGW.idle();
     G.busy = true; // 棋盤不能再點
     if (G.page === 'game') render();
     showDialog(t(key), [{ label: t('resume.toHome'), primary: true, onClick: function () { showPage('start'); } }]);
@@ -2527,7 +2626,7 @@
   // 測試用的小門：只在網址帶 ?test=1、而且 index.html 的 BANQI_RELEASE 不是 true 時掛上
   if (TEST) {
     window.__banqiApp = {
-      G: G, E: E, AI: AI, MS: MS,
+      G: G, E: E, AI: AI, MS: MS, EGW: EGW, EXP: EXP,
       start: function (o) { var s = {}; Object.keys(G.setup).forEach(function (k) { s[k] = G.setup[k]; }); Object.keys(o || {}).forEach(function (k) { s[k] = o[k]; }); startGame(s); },
       tap: onCell,
       setSpeed: function (f) { speed = f; },
