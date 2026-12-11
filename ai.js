@@ -19,6 +19,8 @@
  *   帥被追（genDanger）：敵兵離帥多近、是不是沿著空線過來，乘上帥被困的程度（安全退路少、在角落或邊上；旁邊的暗子算半條退路）。
  *   和棋：領先時和棋算負分（contempt）；沒有暗子時領先看的是「誰有吃不掉的子」，不是子力差。
  *   接近不吃不翻上限時把評估往和棋值拉（逼領先的一方去吃、去翻）。
+ *   第 7 級神將自帶幾個參數（chaseHid、chaseW；2026-11-29 起另有帥的 top 2000、genDanger 30、kingSafety 240；
+ *   2026-12-11 起換成「擬合參數」：top 的六格、ratio、炮的三項、位置項、chaseW、chaseKing、fcRisk、contempt 都自帶），見 LEVELS。
  *   六個知識開關（2026-11，每一級都關，等梯度量過；2026-11-27 起第 7 級神將開 chase、flipCannon，見 LEVELS）：cannonAtk 炮控線、flipCannon 炮口／反炮口、flipEdge 口訣翻法（只在根節點）、
  *   chase 追殺距離、protect 生根、tradeAhead 領先換子。關著時每一項都不算（黃金檔測試驗逐位元相同）。
  *   另三個（2026-11-27，也都關）：lock 安全著數／關廁所（凍住的子、閒著、沒閒著可走）、guard 顧暗子（對方翻我守著的暗格）、central 殘局佔中路。
@@ -65,6 +67,8 @@
   // 鄰格與射線（跟引擎同一套幾何：a1=0、d1=3、a2=4；不跨邊）
   var NBS = new Int8Array(N * 4), NBC = new Int8Array(N);
   var RAYBUF = [], RAYS = new Int16Array(N * 4), RAYL = new Int8Array(N * 4);
+  // RAYM[sq*4+d]：同一條射線上的格子（位元）。方向 0（往上一列，＋4）、2（往右，＋1）格號遞增，1、3 遞減（cannonTarget 用）
+  var RAYM = new Int32Array(N * 4);
   (function () {
     var DIRS = [[0, 1], [0, -1], [1, 0], [-1, 0]];
     for (var i = 0; i < N; i++) {
@@ -75,7 +79,7 @@
       for (var d = 0; d < 4; d++) {
         RAYS[i * 4 + d] = RAYBUF.length;
         var c = c0 + DIRS[d][0], r = r0 + DIRS[d][1], len = 0;
-        while (c >= 0 && c < 4 && r >= 0 && r < 8) { RAYBUF.push(r * 4 + c); len++; c += DIRS[d][0]; r += DIRS[d][1]; }
+        while (c >= 0 && c < 4 && r >= 0 && r < 8) { RAYBUF.push(r * 4 + c); RAYM[i * 4 + d] |= 1 << (r * 4 + c); len++; c += DIRS[d][0]; r += DIRS[d][1]; }
         RAYL[i * 4 + d] = len;
       }
     }
@@ -225,6 +229,17 @@
   DEFAULT_PARAMS.lpS = 1;
   DEFAULT_PARAMS.lpN = 2;
   DEFAULT_PARAMS.lpAll = 0;
+  // 翻子門檻的兩個實驗開關（2026-12-11；每一級都關，關著時搜尋逐位元不變；見 README「搜尋開關」）：
+  //   noS3        剩餘深度 ≥ flipMinDepth、翻子多於 flipTopK 個的樹內節點：第 flipTopK＋1 個起直接略過，不放「等一手」候選。
+  //               只在這個節點已經展開過至少一個真翻子時才拿掉；一個都沒展開（剩餘深度 < flipMinDepth、flipTopK ≤ 0、flipMax／flipGap
+  //               擋下）照舊放等一手。Star2 的 probeChild 同一條規則（它只看子節點排第一的那一步，那一步被擋時一定還沒展開過翻子，
+  //               所以照舊）
+  //   passSearch  等一手改成「減深搜尋」整套（三件一起，不是單一變數）：(1) 換對方走、用 search(depth − 1 − passR) 求值（≤ 0 層就是
+  //               靜態搜尋）；(2) 等一手期間不吃不翻計數照真翻子歸零、重複盤面的起點照真翻子設在這一手（推一筆盤面紀錄），結束後還原；
+  //               (3) 不准連續等：經由等一手進來的節點（PASS_AT）要放等一手時改用舊的 passValue（passQ 關時 evaluate），不再遞迴。
+  //               等一手本身不呼叫 make，不算節點。probeChild 同樣套用
+  FEATURE_KEYS.push('noS3', 'passSearch');
+  DEFAULT_PARAMS.passR = 0; // passSearch：等一手的子樹比真步再少搜幾層（0＝跟真步一樣減一層；要是 ≥ 0 的整數）
 
   // 分級（第一版，之後用自我對弈調）。name 是 i18n 的鍵（3b 接畫面時加到 i18n.js）
   var LEVELS = [
@@ -238,18 +253,34 @@
   ];
   // 第 7 級「神將」（作者 2026-10-25）：演算法、深度、所有功能開關都從第 6 級抄，節點預算 100 萬。
   // 2026-11-27 起另開 chase、flipCannon、squash、star2 四個開關，並自帶參數 chaseHid 32、chaseW 0.12（經典、連吃同一套）。
-  // 等級的 params 是「等級自帶的參數」：configure 的順序是 DEFAULT_PARAMS ← 等級的 params ← 呼叫時的 opts.params（明寫的贏）；
-  // 第 1–6 級沒有自帶參數。舊神將＝6:nodes=1000000（或 7 再明寫四個開關為關）。
+  // 2026-11-29 起再自帶 top 的帥 2000（其餘照 DEFAULT_PARAMS）、genDanger 30、kingSafety 240：原本開局時帥的子價（約 210）比仕、相還低，
+  // 不珍惜自己的帥、也不去獵對方的帥。
+  // 2026-12-11 起換成「擬合參數」（依據見 README「分級」）：top 的六格（炮那一格照舊 0，炮用 cannonTop）、ratio、cannonPred、cannonTop、
+  // cannonRatio、mobility、trapped、cannonLine、kingSafety、genDanger、flipRisk、chaseW、chaseKing、fcRisk、contempt、contemptFrac；
+  // chaseHid 32 與開關、節點預算照舊。
+  // 等級的 params 是「等級自帶的參數」：configure 的順序是 DEFAULT_PARAMS ← 等級的 params ← 呼叫時的 opts.params（明寫的贏；
+  // top 整個陣列換掉，不是逐格合併）；第 1–6 級沒有自帶參數。
+  // 舊神將（tools/aispec.js 的寫法）：2026-11-29 那一版＝7:topK=2000,topG=1000,topM=1000,topR=1000,topN=1000,topP=1000,
+  // p.ratio=0.8,p.cannonPred=0.5,p.cannonTop=750,p.cannonRatio=0.9,p.mobility=4,p.trapped=0.4,p.cannonLine=20,p.kingSafety=240,
+  // p.genDanger=30,p.flipRisk=0.5,p.chaseW=0.12,p.chaseKing=1.5,p.fcRisk=0.25,p.contempt=150,p.contemptFrac=0.25；
+  // 2026-11-27 那一版＝同一串再把 topK 改 1000、p.kingSafety 改 80、p.genDanger 改 10；
+  // 2026-10-25 那一版＝6:nodes=1000000（或 7 再明寫四個開關為關、加上 2026-11-27 那一串）。
   // 不做背景預先思考（ponder）：量過沒有變強
   var L7F = feats(LEVELS[5].features);
   L7F.chase = true; L7F.flipCannon = true; L7F.squash = true; L7F.star2 = true;
   LEVELS.push({ id: 7, name: 'ai.level7', algo: LEVELS[5].algo, depth: LEVELS[5].depth, nodes: 1000000, features: L7F,
-    params: { chaseHid: 32, chaseW: 0.12 } });
+    params: { chaseHid: 32, chaseW: 0.4394, top: [3897, 2578, 1881, 1146, 1247, 0, 1372], genDanger: 68.07, kingSafety: 60,
+      ratio: 0.6925, cannonPred: 0.2058, cannonTop: 1442, cannonRatio: 0.905, mobility: 16, trapped: 0.6182, cannonLine: 80,
+      flipRisk: 0.125, chaseKing: 1.031, fcRisk: 0.0625, contempt: 357.9, contemptFrac: 1 } });
   var DEFAULT_TIME_LIMIT = 10000; // 毫秒；只是保險，正常由節點預算決定
 
   // ------------------------------------------------------------ 搜尋狀態（模組內共用；一次只跑一個搜尋）
 
   var B = new Int8Array(N), BAG = new Int8Array(16), ALIVE = new Int8Array(16), ALIVE_COL = new Int8Array(2);
+  // OCC：有子的格子（位元；暗子也算）＝B[sq] ≠ 0。setup 算、setSq 跟著改、unmake 從 S_OCC 放回（unmake 直接寫 B，不經過 setSq）
+  var OCC = 0;
+  // PCM[色]：那一色的明子在哪些格（位元）；暗子＝OCC 去掉兩色明子。跟 OCC 同樣由 setup 算、setSq 改、unmake 從 S_PCM 放回
+  var PCM = new Int32Array(2);
   var HIDN = 0, STM = 0, UNDEC = 0, CHAIN = -1, QUIET = 0, DRAWP = 60, MODE_CHAIN = false, RESULT = 0;
   var H1 = 0, H2 = 0, BH1 = 0, BH2 = 0;
   var REP1 = new Int32Array(1024), REP2 = new Int32Array(1024), REPLEN = 0, REPBASE = 0;
@@ -261,6 +292,16 @@
   var S_QUIET = new Int16Array(SMAX), S_CHAIN = new Int8Array(SMAX), S_STM = new Int8Array(SMAX), S_UNDEC = new Int8Array(SMAX);
   var S_H1 = new Int32Array(SMAX), S_H2 = new Int32Array(SMAX), S_BH1 = new Int32Array(SMAX), S_BH2 = new Int32Array(SMAX);
   var S_REPLEN = new Int16Array(SMAX), S_REPBASE = new Int16Array(SMAX), S_RES = new Int8Array(SMAX);
+  // 子力版本號（加速用，值不變）：VAL、PB、MAT 只由 ALIVE、BAG、PV 決定。MAT_VER＝現在這組 ALIVE／BAG 的號碼——setup 從 0 起，
+  // make 遇到翻子、吃子、攻擊暗子（改了 ALIVE 或 BAG）換一個沒用過的新號、舊號存進 S_MV，unmake 放回舊號；VAL_VER＝VAL 是照哪一號算的
+  // （setup、configure 設 −1 作廢）。兩者相等時 computeVal 不必重算。只有 setup、make、unmake 改 ALIVE／BAG，只有 configure 改 PV
+  var MAT_VER = 0, MAT_NEXT = 0, VAL_VER = -1, S_MV = new Float64Array(SMAX);
+  var S_OCC = new Int32Array(SMAX), S_PCM = new Int32Array(SMAX * 2);
+  // 檢查模式（只給測試開：_internal.debug(true)；預設關，關著時只多幾個布林判斷）：版本號命中時照樣重算、逐位元比對 VAL／PB／MAT；
+  // 每個節點核對占用位元與 cannonTarget（dbgNode）；flipCannon 跳過的項核對是 ±0（dbgFc）；翻子門檻下省掉 flipScore 的排序
+  // 跟原本的排序比對（dbgGate）。不一致就丟錯。
+  // DBG_CNT：各項核對過的次數（測試看有沒有真的比到；見 debugMode）
+  var DBG = false, DBG_CNT = [0, 0, 0, 0];
 
   var MV = new Int32Array(MAXPLY * MAXM), SC = new Float64Array(MAXPLY * MAXM);
   var HIST = new Float64Array(N * N);
@@ -292,6 +333,10 @@
   var SQ_PLY = 1 / 131072, SQ_EPS = 1e-9, MATE_STEP = 1, ROOT_MATE_SQ = 0.999; // ROOT_MATE_SQ：think 根節點「算到勝負」就停的門檻（勝率尺度）
   var KIL = new Int32Array(MAXPLY * 2);                                            // 每層兩個殺手步
   var FL_CNT = 0, FL_LAST = -1000;                                                  // 這條路上（根以下）展開了幾個翻子、最後一個在第幾層
+  // noS3／passSearch（見 FEATURE_KEYS.push('noS3', 'passSearch') 那一段）。PASS_AT[ply]＝1：這一層的節點是經由等一手進來的（只在
+  // passSearch 的遞迴期間設，出來就放回 0）。FX_ST：累計 [樹內（根以下）展開的翻子數、passSearch 遞迴次數、連續等改用 passValue 的次數、
+  // noS3 略過的節點數]，只在那幾條路上加一（量測用；_internal.flipStats 讀）
+  var F_NOS3 = false, F_PSRCH = false, P_PASSR = 0, PASS_AT = new Int8Array(MAXPLY), FX_ST = [0, 0, 0, 0];
   var LO_BUF = new Float64Array(MAXPLY * 16), HI_BUF = new Float64Array(MAXPLY * 16); // Star2：每個結果的下界／上界
   var LAST_ROOT = [], LAST_SCORES = [];                                             // 最後一次 think 根節點的排序與分數（測試用）
   // lock（見 FEATURE_KEYS.push('lock') 那一段）：LK_FRZ 凍住的非兵子價值和、LK_T 閒著總數（每色）、LK_SQ／LK_N 凍住的格子（含兵，測試用）、LK_ZUG 有沒有扣 zugW
@@ -330,6 +375,8 @@
   function setup(view) {
     var i, c;
     for (i = 0; i < N; i++) B[i] = codeOfCell(view.board[i]);
+    OCC = 0; PCM[0] = PCM[1] = 0;
+    for (i = 0; i < N; i++) if (B[i] !== 0) { OCC |= 1 << i; if (B[i] !== HID) PCM[COL[B[i]]] |= 1 << i; }
     HIDN = 0;
     for (i = 0; i < N; i++) if (B[i] === HID) HIDN++;
     for (c = 0; c < 16; c++) { BAG[c] = 0; ALIVE[c] = COUNT_OF[c]; }
@@ -358,6 +405,7 @@
       REP1[REPLEN] = hh[0]; REP2[REPLEN] = hh[1]; REPLEN++;
     }
     RESULT = R_NONE; SP = 0;
+    MAT_VER = 0; MAT_NEXT = 0; VAL_VER = -1;
   }
 
   // ------------------------------------------------------------ 合法步（跟引擎同規則；另寫一份是為了快，測試逐步核對兩份一致）
@@ -367,6 +415,9 @@
     H1 ^= Z1[sq * 16 + o] ^ Z1[sq * 16 + v];
     H2 ^= Z2[sq * 16 + o] ^ Z2[sq * 16 + v];
     B[sq] = v;
+    OCC = v !== 0 ? OCC | (1 << sq) : OCC & ~(1 << sq);
+    if (o !== 0 && o !== HID) PCM[COL[o]] &= ~(1 << sq);
+    if (v !== 0 && v !== HID) PCM[COL[v]] |= 1 << sq;
   }
   function bagDec(c) {
     var n = BAG[c];
@@ -388,12 +439,9 @@
     var atk = withAttacks && MODE_CHAIN && (GEN_ALL || attackCanWin(a));
     if (at === T_C) {
       for (var d = 0; d < 4; d++) {
-        var j = RAYS[sq * 4 + d], e = j + RAYL[sq * 4 + d];
-        while (j < e && B[RAYBUF[j]] === 0) j++;
-        j++;
-        while (j < e && B[RAYBUF[j]] === 0) j++;
-        if (j >= e) continue;
-        to = RAYBUF[j]; t = B[to];
+        to = cannonTarget(sq, d); // 占用位元算的，跟原本逐格走的同一格（見 cannonTarget）
+        if (to < 0) continue;
+        t = B[to];
         if (t === HID) { if (atk) MV[n++] = K_ATTACK | (sq << 3) | (to << 8); }
         else if (COL[t] !== col) MV[n++] = K_CAPTURE | (sq << 3) | (to << 8);
       }
@@ -435,18 +483,18 @@
   }
 
   // qOnly：只要吃子（靜態搜尋用；連吃中另加 stop）
+  // 暗格、輪到的那一色的明子都照位元集合（PCM、OCC）由格號小到大走，產生的順序跟逐格掃 0…31 一樣
   function genMoves(n, qOnly) {
-    var i, a, k, nb, cnt;
+    var i, k, nb, cnt, m, low;
     if (CHAIN >= 0) {
       n = genFrom(CHAIN, n, !qOnly);
       MV[n++] = K_STOP;
       return n;
     }
-    if (!qOnly) for (i = 0; i < N; i++) if (B[i] === HID) MV[n++] = K_FLIP | (i << 8);
+    if (!qOnly) for (m = OCC & ~(PCM[0] | PCM[1]); m !== 0; m ^= low) { low = m & -m; MV[n++] = K_FLIP | ((31 - Math.clz32(low)) << 8); }
     if (UNDEC) return n;
-    for (i = 0; i < N; i++) {
-      a = B[i];
-      if (a === 0 || a === HID || COL[a] !== STM) continue;
+    for (m = PCM[STM]; m !== 0; m ^= low) {
+      low = m & -m; i = 31 - Math.clz32(low);
       if (!qOnly) {
         nb = i * 4; cnt = NBC[i];
         for (k = 0; k < cnt; k++) if (B[NBS[nb + k]] === 0) MV[n++] = K_MOVE | (i << 3) | (NBS[nb + k] << 8);
@@ -504,9 +552,11 @@
     var sp = SP++;
     S_M[sp] = m; S_OC[sp] = oc; S_QUIET[sp] = QUIET; S_CHAIN[sp] = CHAIN; S_STM[sp] = STM; S_UNDEC[sp] = UNDEC;
     S_H1[sp] = H1; S_H2[sp] = H2; S_BH1[sp] = BH1; S_BH2[sp] = BH2; S_REPLEN[sp] = REPLEN; S_REPBASE[sp] = REPBASE; S_RES[sp] = RESULT;
+    S_MV[sp] = MAT_VER; S_OCC[sp] = OCC; S_PCM[2 * sp] = PCM[0]; S_PCM[2 * sp + 1] = PCM[1];
     NODES++;
     if ((NODES & 1023) === 0 || NODES === LIMIT) checkLimits();
     var k = m & 7, from = (m >> 3) & 31, to = (m >> 8) & 31, a, x;
+    if (k !== K_MOVE && k !== K_STOP) MAT_VER = ++MAT_NEXT; // 翻子、吃子、攻擊暗子：ALIVE 或 BAG 會變
     if (k === K_FLIP) {
       setSq(to, oc); bagDec(oc);
       if (UNDEC) { UNDEC = 0; if (COL[oc] !== STM) { STM = COL[oc]; H1 ^= ZS1; H2 ^= ZS2; } }
@@ -541,12 +591,31 @@
     }
     QUIET = S_QUIET[sp]; CHAIN = S_CHAIN[sp]; STM = S_STM[sp]; UNDEC = S_UNDEC[sp];
     H1 = S_H1[sp]; H2 = S_H2[sp]; BH1 = S_BH1[sp]; BH2 = S_BH2[sp]; REPLEN = S_REPLEN[sp]; REPBASE = S_REPBASE[sp]; RESULT = S_RES[sp];
+    MAT_VER = S_MV[sp]; OCC = S_OCC[sp]; PCM[0] = S_PCM[2 * sp]; PCM[1] = S_PCM[2 * sp + 1];
   }
 
   // ------------------------------------------------------------ 評估
 
-  // 天敵數子力：VAL[每種子]、MAT[每色]、PB[每種子]＝袋子裡它的敵方（走步）天敵個數
+  // 天敵數子力：VAL[每種子]、MAT[每色]、PB[每種子]＝袋子裡它的敵方（走步）天敵個數。
+  // 版本號沒變（ALIVE、BAG、PV 都跟上次算的時候一樣）就不重算（見 MAT_VER）
   function computeVal() {
+    if (VAL_VER === MAT_VER) { if (DBG) dbgVal(); return; }
+    VAL_VER = MAT_VER;
+    calcVal();
+  }
+  var DBG_VAL = new Float64Array(16), DBG_PB = new Float64Array(16), DBG_MAT = new Float64Array(2);
+  function dbgVal() {
+    var i;
+    DBG_CNT[0]++;
+    for (i = 0; i < 16; i++) { DBG_VAL[i] = VAL[i]; DBG_PB[i] = PB[i]; }
+    DBG_MAT[0] = MAT[0]; DBG_MAT[1] = MAT[1];
+    calcVal();
+    for (i = 0; i < 16; i++) if (!sameNum(DBG_VAL[i], VAL[i]) || !sameNum(DBG_PB[i], PB[i])) throw new Error('檢查模式：版本號命中但 VAL／PB 不同（代號 ' + i + '）');
+    if (!sameNum(DBG_MAT[0], MAT[0]) || !sameNum(DBG_MAT[1], MAT[1])) throw new Error('檢查模式：版本號命中但 MAT 不同');
+  }
+  // 逐位元相同（分得出 0 與 −0；NaN 跟 NaN 算相同）
+  function sameNum(a, b) { return a === b ? (a !== 0 || 1 / a === 1 / b) : (a !== a && b !== b); }
+  function calcVal() {
     for (var col = 0; col < 2; col++) {
       var eb = col === 0 ? 8 : 1, mat = 0, ec = ALIVE[eb + T_C];
       for (var t = 0; t < 7; t++) {
@@ -560,12 +629,33 @@
     }
   }
 
+  // 炮從 sq 往 d 方向：炮台（第一個子，暗子也算）之後的第一個子的格子，沒有回 −1。
+  // 用占用位元（OCC）：射線上有子的格子裡，格號遞增的方向取最低的兩個、遞減的方向取最高的兩個，第二個就是目標
+  // （跟原本沿 RAYBUF 逐格走的寫法同一個格子；檢查模式在每個節點把 128 條射線都用逐格的寫法再算一次比對，見 dbgNode）
   function cannonTarget(sq, d) {
-    var j = RAYS[sq * 4 + d], e = j + RAYL[sq * 4 + d];
-    while (j < e && B[RAYBUF[j]] === 0) j++;
-    j++;
-    while (j < e && B[RAYBUF[j]] === 0) j++;
-    return j >= e ? -1 : RAYBUF[j];
+    var m = OCC & RAYM[sq * 4 + d];
+    if ((d & 1) === 0) { m &= m - 1; return m === 0 ? -1 : 31 - Math.clz32(m & -m); }
+    if (m === 0) return -1;
+    m ^= 1 << (31 - Math.clz32(m));
+    return m === 0 ? -1 : 31 - Math.clz32(m);
+  }
+  // 檢查模式（search、qsearch 每個節點進來時）：OCC、PCM 跟盤面一致；每一格每個方向的 cannonTarget 跟原本逐格走的寫法一樣
+  function dbgNode() {
+    var o = 0, i, d;
+    for (i = 0; i < N; i++) if (B[i] !== 0) o |= 1 << i;
+    if (o !== OCC) throw new Error('檢查模式：占用位元 ' + (OCC >>> 0).toString(2) + ' 跟盤面 ' + (o >>> 0).toString(2) + ' 不一致');
+    var p0 = 0, p1 = 0;
+    for (i = 0; i < N; i++) if (B[i] !== 0 && B[i] !== HID) { if (COL[B[i]]) p1 |= 1 << i; else p0 |= 1 << i; }
+    if (p0 !== PCM[0] || p1 !== PCM[1]) throw new Error('檢查模式：明子位元跟盤面不一致');
+    for (i = 0; i < N; i++) for (d = 0; d < 4; d++) {
+      var j = RAYS[i * 4 + d], e = j + RAYL[i * 4 + d];
+      while (j < e && B[RAYBUF[j]] === 0) j++;
+      j++;
+      while (j < e && B[RAYBUF[j]] === 0) j++;
+      var r0 = j >= e ? -1 : RAYBUF[j], r = cannonTarget(i, d);
+      if (r0 !== r) throw new Error('檢查模式：cannonTarget(' + i + ', ' + d + ') 位元算的 ' + r + '，逐格走的 ' + r0);
+    }
+    DBG_CNT[1]++;
   }
 
   // ATK[col*32+n]：col 色的明子裡，貼著 n 的那些能走步吃哪些子型（位元：1<<子型）
@@ -602,6 +692,8 @@
 
   // 知識開關用的累計：COV[色]＝炮控制的空格（位元）、ACC_FCR＝明子隔一子對著暗格（翻出敵炮的期望損失）、ACC_PROT＝生根的子數
   var COV = new Int32Array(2), ACC_FCR = new Float64Array(2), ACC_PROT = new Float64Array(2);
+  var PV_FIN = false; // PV 的每一格 ×4 都是有限數（configure 算；knPiece 的跳過要用）
+  var A3_OK = false;  // 被翻子門檻整個擋下的節點可以不算翻子的啟發分數（configure 算；見 scoreMoves 的 gate）
   function popcnt(x) { var c = 0; while (x !== 0) { x &= x - 1; c++; } return c; }
 
   // chase（追殺距離）：c 色的追兵（明子、不含炮）對另一色的獵物（明子；genDanger 開著時不含帥，帥被追另有那一項）。
@@ -716,11 +808,20 @@
         if (x !== 0 && x !== HID && COL[x] === col) { ACC_PROT[col]++; break; }
       }
     }
-    if (F_FC && HIDN) {
+    // 袋子裡沒有敵炮時這一項加的是 v·nl·0／HIDN＝±0：ACC_FCR 從 +0 起、只做加法，永遠不是 −0，加 ±0 不改它的任何一個位元，
+    // 所以整段跳過（PV_FIN：子的價值 ×4 都是有限數，v·nl·0 才是 ±0 而不是 NaN；不成立時照原樣算）
+    if (F_FC && HIDN && (BAG[(col ^ 1) * 7 + 1 + T_C] !== 0 || !PV_FIN)) {
       var nl = 0;
       for (var d = 0; d < 4; d++) { var y = cannonTarget(sq, d); if (y >= 0 && B[y] === HID) nl++; }
       if (nl) ACC_FCR[col] += v * nl * BAG[(col ^ 1) * 7 + 1 + T_C] / HIDN;
-    }
+    } else if (DBG && F_FC && HIDN) dbgFc(sq, col, v);
+  }
+  // 檢查模式：跳過的那一項照原樣算，加上去要跟沒加一模一樣
+  function dbgFc(sq, col, v) {
+    var nl = 0;
+    for (var d = 0; d < 4; d++) { var y = cannonTarget(sq, d); if (y >= 0 && B[y] === HID) nl++; }
+    if (nl && !sameNum(ACC_FCR[col] + v * nl * BAG[(col ^ 1) * 7 + 1 + T_C] / HIDN, ACC_FCR[col])) throw new Error('檢查模式：flipCannon 跳過的一項不是 ±0');
+    DBG_CNT[2]++;
   }
   // 知識開關的累計歸零（positional 開頭）
   function knReset() {
@@ -809,7 +910,7 @@
     ACC_MOB[0] = ACC_MOB[1] = ACC_TRAP[0] = ACC_TRAP[1] = ACC_CL[0] = ACC_CL[1] = ACC_FR[0] = ACC_FR[1] = ACC_KS[0] = ACC_KS[1] = 0;
     if (F_KNT) knReset();
     KSQ[0] = KSQ[1] = -1;
-    for (k = 0; k < 64; k++) ATK[k] = 0;
+    ATK.fill(0);
     if (F_CATK) resetCover();
     for (sq = 0; sq < N; sq++) {
       a = B[sq];
@@ -1347,10 +1448,13 @@
       }
       if (end < 0) end = genMoves(base, false);
       computeVal();
-      scoreMoves(base, end, ttMove);
+      var gt = F_GATE && (cd < P_FMD || P_FTOPK <= 0 || (FLIP_TRACK && flipLimited(p1)));
+      scoreMoves(base, end, ttMove, A3_OK && gt);
       var m1 = MV[base];
-      if ((m1 & 7) === K_FLIP && F_GATE && (cd < P_FMD || P_FTOPK <= 0 || (FLIP_TRACK && flipLimited(p1)))) x = F_PASSQ ? passValue(-VMAX, -a, p1) : evaluate();
-      else x = moveValue(m1, cd, -VMAX, -a, p1);
+      // passSearch 照 search 用 gatePass（p1 是翻子走進來的，不是等一手進來的）。noS3 在這裡不會改變什麼：被擋的翻子排第一，
+      // 表示這個子節點還沒展開過任何翻子，照規則照舊放等一手
+      if ((m1 & 7) === K_FLIP && gt) x = F_PSRCH ? gatePass(cd, -VMAX, -a, p1) : F_PASSQ ? passValue(-VMAX, -a, p1) : evaluate();
+      else { if ((m1 & 7) === K_FLIP) FX_ST[0]++; x = moveValue(m1, cd, -VMAX, -a, p1); }
       // 一步的界不是精確值。PR_EXACT 是全域的：moveValue 裡更深的機會節點（star2 → probeChild）會改寫它，這裡要放回 false，
       // 不然外層的 star2 會把這個上界當成精確值（lo＝hi，第二輪不再搜）
       PR_EXACT = false;
@@ -1444,7 +1548,13 @@
     return s;
   }
 
-  function scoreMoves(base, end, ttMove) {
+  // gate：這個節點的翻子全部會被翻子門檻擋下（一個都不展開；search、probeChild 判，且 A3_OK）。這時翻子（置換表的步除外）
+  // 不算 flipScore，一律給 FLIP_GATED。值不變的理由：A3_OK 保證原本的翻子分數（−1e7 ＋ flipScore）與 FLIP_GATED 都低於每一個非翻子，
+  // 所以兩種寫法的非翻子順序相同、翻子都排在它們後面；被擋下時搜尋只在遇到第一個翻子時算一次 passValue（跟是哪一個翻子無關），
+  // 存進置換表的最佳步是 0 或非翻子；probeChild 只看第一步（是翻子就是 passValue）。檢查模式另外照原本的寫法排一次比對（dbgGate）
+  var FLIP_GATED = -1e9;
+  function scoreMoves(base, end, ttMove, gate) {
+    if (gate && DBG) dbgGate(base, end, ttMove, 0);
     var kp = F_KILL ? 2 * base / MAXM : 0; // 殺手步：這一層的兩個（排在 stop 之後、history 之前）
     for (var i = base; i < end; i++) {
       var m = MV[i], k = m & 7, from = (m >> 3) & 31, to = (m >> 8) & 31, s;
@@ -1455,7 +1565,7 @@
       else if (k === K_MOVE && F_KILL && m === KIL[kp]) s = 3e6 + 1;
       else if (k === K_MOVE && F_KILL && m === KIL[kp + 1]) s = 3e6;
       else if (k === K_MOVE) s = F_HIST ? HIST[from * 32 + to] : 0;
-      else s = -1e7 + flipScore(to);
+      else s = gate ? FLIP_GATED : -1e7 + flipScore(to);
       SC[i] = s;
     }
     // 插入排序（大的先；同分保持原順序）
@@ -1464,6 +1574,24 @@
       while (j >= base && SC[j] < sc) { MV[j + 1] = MV[j]; SC[j + 1] = SC[j]; j--; }
       MV[j + 1] = mv; SC[j + 1] = sc;
     }
+    if (gate && DBG) dbgGate(base, end, ttMove, 1);
+  }
+  // 檢查模式：phase 0（排之前）照原本的寫法（gate＝false）排一次存起來、再把 MV 放回去；phase 1（排之後）比：
+  // 原本排出來是非翻子的位置要是同一步、是翻子的位置也要是翻子（是哪一個翻子不管）
+  var DBG_MV0 = new Int32Array(MAXM), DBG_MV1 = new Int32Array(MAXM);
+  function dbgGate(base, end, ttMove, phase) {
+    var i, n = end - base;
+    if (phase === 0) {
+      for (i = 0; i < n; i++) DBG_MV0[i] = MV[base + i];
+      scoreMoves(base, end, ttMove, false);
+      for (i = 0; i < n; i++) { DBG_MV1[i] = MV[base + i]; MV[base + i] = DBG_MV0[i]; }
+      return;
+    }
+    for (i = 0; i < n; i++) {
+      var a = DBG_MV1[i], b = MV[base + i];
+      if ((a & 7) === K_FLIP ? (b & 7) !== K_FLIP : a !== b) throw new Error('檢查模式：翻子門檻下省掉 flipScore 以後步序不同（第 ' + i + ' 步：' + internalKey(a) + ' ／ ' + internalKey(b) + '）');
+    }
+    DBG_CNT[3]++;
   }
 
   // 翻子門檻的「等一手」值：讓對方先走、只看吃子的靜態搜尋（對方吊著的子、我吊著的子都算進去），從我看
@@ -1471,6 +1599,31 @@
     STM ^= 1; H1 ^= ZS1; H2 ^= ZS2;
     var v = -qsearch(-beta, -alpha, ply + 1, 0);
     STM ^= 1; H1 ^= ZS1; H2 ^= ZS2;
+    return v;
+  }
+
+  // passSearch 開著時被擋的翻子的「等一手」候選值（從我看；search 的迴圈與 probeChild 共用）：這個節點不是經由等一手進來的就減深搜尋，
+  // 是的話（對方剛等過一手，不准連續等）照舊用 passValue（passQ 關時 evaluate）
+  function gatePass(depth, alpha, beta, ply) {
+    if (!PASS_AT[ply]) return passSearch(depth, alpha, beta, ply);
+    FX_ST[2]++;
+    return F_PASSQ ? passValue(alpha, beta, ply) : evaluate();
+  }
+  // 減深的等一手：不動子、換對方走，-search(depth − 1 − passR)。計數照真翻子的 endMove(1)：QUIET 歸零、REPBASE＝REPLEN、推一筆
+  // 換邊後的盤面紀錄（ttKey 讀的就是歸零後的 QUIET，鍵自然一致）；出來時 STM、雜湊、QUIET、REPBASE、REPLEN 全部放回
+  // （REP1／REP2 那一格不用放回：REPLEN 以後的格子本來就會被蓋掉，unmake 也不放）。RESULT 不動：會走到這裡的節點不是終局，
+  // 又有暗子（有翻子），換邊、計數 0、這一筆紀錄是新起點的第一筆，computeResult 一定是 R_NONE。CHAIN 是 −1（連吃中沒有翻子）。
+  // 不呼叫 make，不算節點；STOPPED 時 search 回 0，呼叫端照慣例檢查
+  function passSearch(depth, alpha, beta, ply) {
+    var q = QUIET, rb = REPBASE, rl = REPLEN, v;
+    FX_ST[1]++;
+    STM ^= 1; H1 ^= ZS1; H2 ^= ZS2;
+    QUIET = 0; REPBASE = REPLEN; REP1[REPLEN] = H1; REP2[REPLEN] = H2; REPLEN++;
+    PASS_AT[ply + 1] = 1;
+    v = -search(depth - 1 - P_PASSR, -beta, -alpha, ply + 1);
+    PASS_AT[ply + 1] = 0;
+    STM ^= 1; H1 ^= ZS1; H2 ^= ZS2;
+    QUIET = q; REPBASE = rb; REPLEN = rl;
     return v;
   }
 
@@ -1484,6 +1637,7 @@
   }
 
   function search(depth, alpha, beta, ply) {
+    if (DBG) dbgNode();
     if (RESULT) return terminal(ply);
     if (STOPPED) return 0;
     if (alpha >= beta) beta = alpha + (F_SQ ? SQ_EPS : 1e-6 * (alpha > 1 || alpha < -1 ? Math.abs(alpha) : 1)); // 空視窗：開一點點（結果的界照樣對）
@@ -1514,7 +1668,9 @@
     }
     if (end < 0) end = genMoves(base, false);
     computeVal();
-    scoreMoves(base, end, ttMove);
+    // 翻子全部會被門檻擋下（下面迴圈的條件在第一個翻子就成立、而且整個迴圈裡不變：flips 從 0 起；flipLimited 看的 FL_CNT、FL_LAST
+    // 只在 chanceValue 裡改、出來前放回）時，排序不算翻子的啟發分數（見 scoreMoves 的 gate）
+    scoreMoves(base, end, ttMove, A3_OK && ply > 0 && F_GATE && (depth < P_FMD || P_FTOPK <= 0 || (FLIP_TRACK && flipLimited(ply))));
     var best = -INF, bestM = 0, gated = false, flips = 0;
     var np = 0; // PVS：已經用 moveValue 搜過的步數
     for (var i = base; i < end; i++) {
@@ -1522,9 +1678,12 @@
       if ((m & 7) === K_FLIP && F_GATE && ply > 0) {
         if (depth < P_FMD || flips >= P_FTOPK || (FLIP_TRACK && flipLimited(ply))) {
           if (!gated) {
-            // 不展開的翻子當作「可以等一手」：passQ 開著時用「對方先吃」的靜態搜尋當底，否則用靜態評估
+            // 不展開的翻子當作「可以等一手」：passQ 開著時用「對方先吃」的靜態搜尋當底，否則用靜態評估。
+            // noS3：這個節點已經展開過真翻子（flips ＞ 0，所以擋下的原因是 flipTopK）時不放等一手，後面的翻子也照樣略過（gated）；
+            // passSearch：改成減深搜尋（gatePass）
             gated = true;
-            v = F_PASSQ ? passValue(alpha, beta, ply) : evaluate();
+            if (F_NOS3 && flips > 0) { FX_ST[3]++; continue; }
+            v = F_PSRCH ? gatePass(depth, alpha, beta, ply) : F_PASSQ ? passValue(alpha, beta, ply) : evaluate();
             if (STOPPED) return 0;
             if (v > best) { best = v; bestM = 0; }
             if (v > alpha) alpha = v;
@@ -1532,7 +1691,7 @@
           }
           continue;
         }
-        flips++;
+        flips++; FX_ST[0]++;
       }
       v = F_PVS && np++ > 0 ? pvsValue(m, depth, alpha, beta, ply) : moveValue(m, depth, alpha, beta, ply);
       if (STOPPED) return 0;
@@ -1570,6 +1729,7 @@
 
   // 靜態搜尋：只看吃子（連吃中另有 stop，沒有「不走」可選）
   function qsearch(alpha, beta, ply, qd) {
+    if (DBG) dbgNode();
     if (RESULT) return terminal(ply);
     if (STOPPED) return 0;
     var best, v, inChain = CHAIN >= 0;
@@ -1583,7 +1743,7 @@
     var base = ply * MAXM, end = genMoves(base, true);
     if (end === base) return best;
     computeVal();
-    scoreMoves(base, end, 0);
+    scoreMoves(base, end, 0, false);
     for (var i = base; i < end; i++) {
       var m = MV[i];
       make(m, 0);
@@ -1649,6 +1809,9 @@
       }
       PV[(t * 17 + n) * 3 + c] = v0;
     }
+    VAL_VER = -1; // PV 換了：VAL 作廢（setup 也會作廢；這裡是給只 configure 不 setup 的路徑）
+    PV_FIN = true;
+    for (k = 0; k < PV.length; k++) if (!isFinite(PV[k] * 4)) PV_FIN = false;
     if (F_TT) { ensureTT(); AGE++; }
     for (k = 0; k < HIST.length; k++) HIST[k] = 0;
     // 搜尋的實驗開關；勝率尺度開著時機會節點的界、勝負區、置換表的層數調整都換尺度
@@ -1657,8 +1820,19 @@
     P_LOCKW = p.lockW; P_TEMPOHID = p.tempoHid; P_TEMPOW = p.tempoW; P_TEMPOCAP = p.tempoCap; P_ZUGW = p.zugW;
     P_GUARDW = p.guardW; P_GUARDHID = p.guardHid;
     P_FCSTUCK = p.fcStuck; P_FCFLEE = p.fcFlee; P_CENTW = p.centralW; P_CENTHID = p.centralHid;
+    // A3_OK（見 scoreMoves 的 gate）：子的價值 v 都在 [0, vm]、vm ＜ 1e6，而且 |flipScore| 的上界 fb ＜ 1e6。那麼
+    // 非翻子的分數都 ≥ 0（吃子 1e7 ＋ 16·v − v ≥ 1e7 − vm；攻擊 5e6、stop 4e6、殺手 3e6、走子＝history ≥ 0），
+    // 原本的翻子分數 −1e7 ＋ flipScore ≤ −9e6、FLIP_GATED＝−1e9 都比它們低。fb：貼著的四格各 ≤ v·PB／HIDN ≤ vm（PB ≤ HIDN）；
+    // flipCannon 四個方向各 ≤ vm·max(|fcOwn|, |fcHit|·fm)，炮口 ≤ |fcMouth|·vm·fm（fm＝max(|fcFlee|, |fcStuck|)）。不成立時照原本算
+    var vm = 0, vlo = 0, fm = Math.max(Math.abs(P_FCFLEE), Math.abs(P_FCSTUCK));
+    for (k = 0; k < PV.length; k++) { if (PV[k] > vm) vm = PV[k]; if (PV[k] < vlo) vlo = PV[k]; }
+    var fb = vm * (4 + (F_FC ? 4 * Math.max(Math.abs(P_FCOWN), Math.abs(P_FCHIT) * fm) + Math.abs(P_FCMOUTH) * fm : 0));
+    A3_OK = PV_FIN && vlo >= 0 && vm < 1e6 && fb < 1e6;
     FLIP_TRACK = F_GATE && (P_FMAX < 99 || P_FGAP > 0);
     FL_CNT = 0; FL_LAST = -1000;
+    if (!(Number.isInteger(p.passR) && p.passR >= 0)) throw new Error('passR 要是 ≥ 0 的整數：' + p.passR);
+    F_NOS3 = !!f.noS3; F_PSRCH = !!f.passSearch; P_PASSR = p.passR;
+    for (k = 0; k < PASS_AT.length; k++) PASS_AT[k] = 0;
     VMIN = F_SQ ? -1 : -WIN; VMAX = F_SQ ? 1 : WIN;
     MATE_ZONE = F_SQ ? 0.96 : WIN - 1000; MATE_STEP = F_SQ ? SQ_PLY : 1;
     for (k = 0; k < KIL.length; k++) KIL[k] = 0;
@@ -1748,7 +1922,7 @@
     computeVal();
     var edge = rootEdge();
     for (i = 0; i < root.length; i++) MV[i] = root[i];
-    scoreMoves(0, root.length, 0);
+    scoreMoves(0, root.length, 0, false);
     for (i = 0; i < root.length; i++) root[i] = MV[i];
 
     var maxDepth = opts.depth !== undefined ? opts.depth : lv.depth;
@@ -1951,6 +2125,21 @@
     if (reset) EG_ST[0] = EG_ST[1] = EG_ST[2] = 0;
     return o;
   }
+  // 翻子門檻的累計（量測用；reset 為真時讀完歸零）：expanded 樹內（根以下，含 Star2 探測）展開的翻子數、passSearch 減深等一手的次數、
+  // passFallback 連續等改用 passValue 的次數、noS3Skip noS3 略過等一手的節點數
+  function flipStats(reset) {
+    var o = { expanded: FX_ST[0], passSearch: FX_ST[1], passFallback: FX_ST[2], noS3Skip: FX_ST[3] };
+    if (reset) FX_ST[0] = FX_ST[1] = FX_ST[2] = FX_ST[3] = 0;
+    return o;
+  }
+  // 檢查模式（見 DBG）：on 給布林就設定；回傳 { on, valChecks: 版本號命中後比對過的次數, nodeChecks: 核對占用位元與 cannonTarget 的節點數,
+  // fcSkipChecks: flipCannon 跳過的項核對過的次數, gateChecks: 翻子門檻下的排序比對過的次數 }（reset 為真時讀完歸零）
+  function debugMode(on, reset) {
+    if (on !== undefined) DBG = !!on;
+    var o = { on: DBG, valChecks: DBG_CNT[0], nodeChecks: DBG_CNT[1], fcSkipChecks: DBG_CNT[2], gateChecks: DBG_CNT[3] };
+    if (reset) DBG_CNT[0] = DBG_CNT[1] = DBG_CNT[2] = DBG_CNT[3] = 0;
+    return o;
+  }
   function mirrorMoves(view) {
     configure(levelOf(3), {});
     setup(publicPart(view));
@@ -1972,7 +2161,7 @@
     LEVELS: LEVELS.map(function (l) {
       var f = {}, p = {}, k;
       for (k in l.features) f[k] = l.features[k];
-      for (k in l.params) p[k] = l.params[k];
+      for (k in l.params) p[k] = Array.isArray(l.params[k]) ? l.params[k].slice() : l.params[k]; // top 另抄一份：外面改不到等級表
       return { id: l.id, name: l.name, algo: l.algo, depth: l.depth, nodes: l.nodes, features: f, params: p };
     }),
     DEFAULT_PARAMS: JSON.parse(JSON.stringify(DEFAULT_PARAMS)),
@@ -1986,7 +2175,8 @@
       passValue: passView, searchWindows: searchWindows, drawSquash: drawSquash, SQUASH_D: SQUASH_D,
       edgeBias: edgeBiasView, flipScore: flipScoreView, rootValues: rootValues,
       lastRoot: lastRoot, SQ_PLY: SQ_PLY, star1b: star1b, ttRoundTrip: ttRoundTrip, lockInfo: lockInfoView,
-      guardInfo: guardInfoView, egProbe: egProbeView, egCode: egCodeView, egStats: egStats, pieceTable: pieceTable
+      guardInfo: guardInfoView, egProbe: egProbeView, egCode: egCodeView, egStats: egStats, pieceTable: pieceTable,
+      debug: debugMode, flipStats: flipStats
     }
   };
 });
