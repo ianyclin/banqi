@@ -657,6 +657,27 @@ button.chip .chip-rt { flex: none; overflow: visible; font-weight: 600; color: v
 .rec-io { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 8px; }
 .rec-io > button { flex: 1 1 0; min-width: max-content; }
 @media (max-height: 600px) { .rec-io { margin-top: 4px; } }
+/* 設定頁「紀錄搬家」（2026-12-12）：三顆次要鈕照 .rec-io 排（放不下就換行）；貼上文字的框收在 details 裡 */
+.mv-intro { margin-top: 0; }
+.mv-paste { margin-top: 4px; }
+.mv-paste summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; font-size: var(--fs-small); font-weight: 600; color: var(--ink-2); }
+.mv-paste label { display: block; margin: 0 0 6px; }
+.mv-paste textarea { display: block; box-sizing: border-box; width: 100%; min-height: 6.5em; padding: 8px 10px; resize: vertical; font: inherit; font-size: 1rem;
+  word-break: break-all; border-radius: var(--r-md); border: 1px solid var(--btn-line); background: var(--bg); color: var(--ink); }
+.mv-paste textarea:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+#mvStatus:empty { margin: 0; } /* 讀屏的 live region：空的時候也留著（display: none 的話插進字來不一定念） */
+/* 搬家版（BANQI_MOVED_TO；app.js 的 moveAway）：蓋住整頁、頁面底色、一張置中的卡 */
+.moved { position: fixed; inset: 0; z-index: 60; background: var(--bg); color: var(--ink); display: flex; align-items: center; justify-content: center; overflow-y: auto;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+.moved .card { width: 100%; max-width: 420px; margin: auto; text-align: center; } /* margin: auto：卡比畫面高時從頂上開始捲（置中的 flex 會把頂上切掉） */
+.moved-steps { text-align: start; margin: 0 0 10px; padding-inline-start: 1.6em; line-height: 1.6; }
+.moved-steps li { margin: 0 0 4px; }
+.moved h1 { font-size: 1.5rem; margin: 4px 0 12px; }
+.moved p { margin: 0 0 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.moved-go { margin: 16px 0 4px !important; }
+.moved-go a { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 24px; border-radius: var(--r-md);
+  background: var(--pri); color: var(--on-pri); font-weight: 700; text-decoration: none; }
+.moved-go a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
 /* ---------- 帳號頁 ---------- */
 .prof-list { list-style: none; margin: 0 0 12px; padding: 0; }
@@ -678,9 +699,13 @@ button.danger:disabled { opacity: .45; }
 
 /* ---------- 確認框 ---------- */
 .dialog-overlay { position: fixed; inset: 0; z-index: 40; background: var(--overlay); display: flex; align-items: center; justify-content: center; padding: 16px; }
-.dialog-card { background: var(--surface); border-radius: 16px; padding: 18px 16px 14px; width: 100%; max-width: 360px; box-shadow: var(--sh-panel); }
+/* 高度（2026-12-12 複審：搬家的確認框在 320×568、八個帳號、字放大 150% 時按鈕被擠出畫面）：卡片最高＝畫面高減上下 16px，
+   字（#dialogMsg）那一塊自己捲，按鈕在捲動區外面，永遠看得到、按得到。100vh 是不認得 dvh 的瀏覽器的退路 */
+.dialog-card { background: var(--surface); border-radius: 16px; padding: 18px 16px 14px; width: 100%; max-width: 360px; box-shadow: var(--sh-panel);
+  box-sizing: border-box; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; }
 .dialog-card p { margin: 0 0 14px; line-height: 1.55; overflow-wrap: anywhere; }
-.dialog-btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+#dialogMsg { white-space: pre-line; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; } /* 搬家的確認框一項一行（字裡的 \n）；別的確認框的字沒有 \n，不受影響 */
+.dialog-btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; flex: none; }
 .dialog-btns button { flex: 1 1 auto; }
 .end-record { margin-top: -4px !important; }
 /* 結算卡的積分（計分的盤）：第一行變化、第二行徽章換了 */

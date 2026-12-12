@@ -2,6 +2,13 @@
 <html lang="zh-Hant" data-theme="wood" data-scheme="light">
 <head>
 <meta charset="utf-8">
+<!-- 搬家網址帶來的紀錄 #import=<payload>（2026-12-12；app.js 的「搬家」那一段）：這一頁的第一支 script，比任何別的 script 都早——
+     讀出來放進 BANQI_HASH_IMPORT（app.js 接手），馬上用 history.replaceState 從網址拿掉：之後載的任何東西（包括 Cloudflare 自動插入的分析腳本）
+     讀 location 都看不到那一段，也不會留在上一頁、書籤、分享出去的網址裡。# 後面那一段瀏覽器本來就不會送給伺服器。沒有 #import=＝null -->
+<script>var BANQI_HASH_IMPORT = (function () { var h = ''; try { h = String(location.hash || ''); } catch (e) { return null; }
+  if (h.indexOf('#import=') !== 0) return null;
+  try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { try { location.hash = ''; } catch (e2) { /* 無 */ } }
+  return h.slice(8); })();</script>
 <!-- 狀態列和頁面同色（＝ style.css 各主題的 --bg；做法同五子棋）。
      主題（作者 2026-10-24）：data-theme＝wood（木與紙，預設）／lacquer（漆器與墨）；data-scheme＝light／dark（設定「跟系統」時照 prefers-color-scheme）。
      在畫面出來之前先從 banqi.settings.v1 讀好放上 <html>，不會先閃一下別的顏色；app.js 之後再接手（換設定、系統深淺改了） -->
@@ -26,10 +33,13 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <!-- 第二步 a：可玩原型。正式上線前改成 true：網址帶 ?test=1 也不會掛測試用的小門（window.__banqiApp） -->
 <script>var BANQI_RELEASE = true;</script>
+<!-- 搬家版（2026-12-12；只給 github.io 上的最後一版）：tools/release.py --moved-to 新網址 在 dist/ 的副本把這一行（與 sw.js 的同一行）改成新網址。
+     不是 null 時開頁就說「暗棋搬家了」，帶著這台裝置的紀錄轉到新網址（app.js 的 moveAway）、不註冊 sw.js。來源與一般發布一律是 null -->
+<script>var BANQI_MOVED_TO = null;</script>
 <!-- 預設的棋子字型（霞鶩文楷子集，內部名稱 Banqi Kai TC，只有 14 個字、約 4.7 KB）先載，棋子不會先用系統字畫一次再換 -->
 <link rel="preload" href="fonts/lxgw-wenkai-tc.woff2" as="font" type="font/woff2" crossorigin>
 <!-- 版本號與載入網址（tools/README-release.md 第 7 節第一組）：manifest、style.css、script 都帶 ?v=版本號，改版時瀏覽器一定重抓 -->
-<script>var BANQI_VERSION = 'v0.2.6'; // 版本號：發布時 tools/release.py 在 dist/ 的副本裡改
+<script>var BANQI_VERSION = 'v0.2.7'; // 版本號：發布時 tools/release.py 在 dist/ 的副本裡改
 function vurl(p) { return p + '?v=' + encodeURIComponent(BANQI_VERSION); }
 document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '">\n<link rel="stylesheet" href="' + vurl('style.css') + '">');</script>
 </head>
@@ -388,6 +398,28 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
         </div>
       </div>
     </section>
+    <!-- 紀錄搬家（2026-12-12；app.js 的「搬家」那一段、stats.js 的 devEnvelope）：整台裝置的紀錄（帳號、積分、戰績、棋譜、沒下完的盤、設定）
+         存成一份檔或一段文字，帶到別的手機或新網址；匯入先確認：這台沒有戰績＝整台搬進來，有戰績＝預設合併、整台覆蓋是次要的那一顆。
+         紀錄頁的「匯出紀錄」「匯入紀錄」是另一種（只帶帳號與紀錄、合併） -->
+    <section class="set-sec" aria-labelledby="gMove">
+      <h2 class="set-group" id="gMove" data-i18n="mv.group"></h2>
+      <div class="card">
+        <p class="note mv-intro" id="mvIntro" data-i18n="mv.intro"></p>
+        <div class="rec-io mv-btns">
+          <button type="button" id="mvExport" class="secondary" data-i18n="mv.export"></button>
+          <button type="button" id="mvCopy" class="secondary" data-i18n="mv.copy"></button>
+          <button type="button" id="mvImport" class="secondary" data-i18n="mv.import"></button>
+        </div>
+        <input type="file" id="mvFile" accept="application/json,.json,text/plain,.txt" hidden>
+        <details class="mv-paste">
+          <summary data-i18n="mv.pasteSum"></summary>
+          <label for="mvText" class="note" data-i18n="mv.pasteLabel"></label>
+          <textarea id="mvText" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+          <div class="rec-io"><button type="button" id="mvPasteGo" class="secondary" data-i18n="mv.pasteGo"></button></div>
+        </details>
+        <p class="note" id="mvStatus" role="status" aria-live="polite"></p>
+      </div>
+    </section>
     <!-- 教學（2026-12-11；teach.js）：入口照「關於」的樣子，放在它上面 -->
     <p class="about-entry"><button type="button" id="teachBtn" class="secondary" data-i18n="teach.title"></button></p>
     <!-- 關於（照五子棋的關於頁）：原來在這裡的授權卡搬到關於頁（#about）裡 -->
@@ -420,6 +452,7 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
       <p data-i18n="about.storedIntro"></p>
       <ul class="about-keys">
         <li><code>banqi.settings.v1</code> <span data-i18n="about.keySettings"></span></li>
+        <li><code>banqi.lang</code> <span data-i18n="about.keyLang"></span></li>
         <li><code>banqi.profiles.v1</code> <span data-i18n="about.keyProfiles"></span></li>
         <li><code>banqi.games.v1</code> <span data-i18n="about.keyGames"></span></li>
         <li><code>banqi.recs.v1</code> <span data-i18n="about.keyRecs"></span></li>
@@ -535,7 +568,20 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
     </div>
   </div>
 </div>
-<!-- 確認框（第二步 b-2）：接著下、刪除帳號、另一個視窗接手 -->
+<!-- 搬家版（BANQI_MOVED_TO 不是 null；app.js 的 moveAway）：蓋住整頁的一張卡「暗棋搬家了」＋新網址＋「前往新網址」（停一下就自動轉過去）。字由 app.js 填 -->
+<div id="moved" class="moved" hidden>
+  <div class="card" role="alert">
+    <h1 id="movedTitle"></h1>
+    <p id="movedMsg"></p>
+    <!-- iPhone／iPad 主畫面上的舊圖示（navigator.standalone）：不自動轉，列出步驟（匯出 → 在 Safari 開新網址 → 設定 → 匯入），「匯出整台紀錄」搬到「前往新網址」上面 -->
+    <ol id="movedSteps" class="moved-steps" hidden></ol>
+    <p class="note" id="movedHint"></p>
+    <p class="moved-go"><a id="movedLink"></a></p>
+    <!-- 帶不過去時（紀錄太多、新網址的瀏覽器不同）用：存成檔案，到新網址的設定頁匯入。點了就不自動轉走 -->
+    <p class="moved-exp" id="movedExportRow"><button type="button" id="movedExport" class="secondary" data-i18n="mv.export"></button></p>
+  </div>
+</div>
+<!-- 確認框（第二步 b-2）：接著下、刪除帳號、另一個視窗接手；搬家的匯入（覆蓋前確認） -->
 <div id="dialog" class="dialog-overlay" hidden>
   <div class="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="dialogMsg">
     <p id="dialogMsg"></p>
@@ -552,6 +598,6 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
 <!-- 程式（照這個順序；都帶版本號）。ai.js：電腦對手平常在 Worker（ai-worker.js）裡算，這裡也載一份，Worker 開不了時在主執行緒算 -->
 <script>['engine.js', 'ai.js', 'rating.js', 'stats.js', 'i18n.js', 'replay.js', 'sound.js', 'music.js', 'teach.js', 'app.js'].forEach(function (f) { document.write('<script src="' + vurl(f) + '"><\/script>'); });</script>
 <!-- 離線（sw.js）：只在發布版註冊（tools/README-release.md 第 7 節第二組） -->
-<script>if (BANQI_RELEASE === true && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
+<script>if (BANQI_RELEASE === true && !BANQI_MOVED_TO && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
 </body>
 </html>

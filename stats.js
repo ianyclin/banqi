@@ -22,6 +22,7 @@
  *   v0.1.8 以前的 stats.js 不認得這個鍵、不會動它（放在紀錄裡的話：它的 validGame 只篩不重建，load／save 留得住；但它記同一個 ts 時 upsert 整筆換掉，欄位就沒了）；
  *   存滿（QuotaExceededError）時先丟最舊的棋譜，紀錄與帳號永遠比棋譜優先（writeJSON）。不認得的欄位（之後的版本加的）照樣留著。
  * 匯出／匯入（2026-10-25）：exportText／importText，備份檔的樣子與合併規則見下面「匯出、匯入」那一段與 README「匯出／匯入」。
+ * 搬家（2026-12-12）：devEnvelope／devParse／devWrite／devMerge／devEncode／devDecode，整台裝置的紀錄（含設定、沒下完的盤）、整台覆蓋或合併；見最下面「搬家」那一段。
  * 這裡全是純函式＋localStorage 的讀寫，不碰 DOM。
  */
 (function (root) {
@@ -85,8 +86,10 @@
     if (ac) q.achievements = ac;
     return q;
   }
-  function readProfiles() {
-    var st = readJSON(PKEY, null);
+  function readProfiles() { return cleanProfiles(readJSON(PKEY, null)); }
+  // 存著的帳號（banqi.profiles.v1 parse 好的值）→ 清好的樣子；整個不能用（不是物件、沒有 list、一個能用的帳號都沒有）＝null。
+  // readProfiles 與搬家的匯入檢查（devParse）共用；會改到傳進來的物件
+  function cleanProfiles(st) {
     if (!st || typeof st !== 'object' || Array.isArray(st) || !Array.isArray(st.list)) return null;
     st.list = st.list.filter(validProfile).map(cleanProfile);
     if (!st.list.length) return null;
@@ -518,6 +521,46 @@
       (data.recs != null && (typeof data.recs !== 'object' || Array.isArray(data.recs)))) return { ok: false, error: 'bad' };
     var raw = {};
     [PKEY, GKEY, RKEY].forEach(function (k) { try { raw[k] = localStorage.getItem(k); } catch (e) { raw[k] = null; } });
+    var plan = mergePlan(data);
+    if (!plan) return { ok: false, error: 'bad' }; // 本機沒有帳號、檔案裡也沒有能用的帳號（實際上開頁就一定有一個）
+    var st = plan.st, games = plan.games, rs = plan.rs, res = plan.res;
+    // 寫：三個都成功才算數
+    try {
+      localStorage.setItem(GKEY, JSON.stringify(games));
+      localStorage.setItem(RKEY, JSON.stringify(rs));
+      localStorage.setItem(PKEY, JSON.stringify(st));
+    } catch (e) {
+      // 放回原樣：已經改掉的鍵先都刪掉、再放回原本的（跟 devWrite 一樣；一邊放回一邊留著剛寫進去的大的新值，可能放不下）。
+      // 2026-12-12 起搬家網址的合併也走這裡，所以一起改。
+      // 放回去也失敗（2026-12-12 複審：原本吞掉錯誤、照樣說「原本的資料都沒動」）：跟 devWrite 一樣回 'restore'＋原本的字串，app.js 讓他存成檔案
+      var cause = isQuota(e) ? 'quota' : 'save', lost = false;
+      var same = function (k) { try { return localStorage.getItem(k) === raw[k]; } catch (e2) { return false; } };
+      var redo = [PKEY, GKEY, RKEY].filter(function (k) { return !same(k); });
+      redo.forEach(function (k) { try { localStorage.removeItem(k); } catch (e2) { lost = true; } });
+      redo.forEach(function (k) {
+        if (raw[k] === null) return;
+        try { localStorage.setItem(k, raw[k]); } catch (e2) { lost = true; }
+      });
+      if (!lost) [PKEY, GKEY, RKEY].forEach(function (k) { if (!same(k)) lost = true; });
+      if (lost) return { ok: false, error: 'restore', cause: cause, original: devOriginal(raw) };
+      return { ok: false, error: cause };
+    }
+    st.list.forEach(function (p) { achSync(p.id, null, now); });
+    return res;
+  }
+  // 「保存原本的紀錄」那份檔要是整台的（2026-12-12 第四輪複審）：importText 只動帳號、紀錄、棋譜，放不回去時只給這三個的話，
+  // 那份檔之後用「覆蓋」匯回來會把設定、語言、沒下完的盤刪掉（devWrite 刪信封裡沒有的鍵）。別的 DEV_KEYS 這時還是原本的值，照現在存著的補上
+  function devOriginal(raw) {
+    var all = {};
+    DEV_KEYS.forEach(function (s) {
+      if (own(raw, s.key)) { all[s.key] = raw[s.key]; return; }
+      try { all[s.key] = localStorage.getItem(s.key); } catch (e) { all[s.key] = null; }
+    });
+    return all;
+  }
+  // importText 的合併，全部算在記憶體裡、不寫（data＝檢查過格式的備份檔）。回傳 { st 合併後的帳號, games 合併後的紀錄, rs 合併後的棋譜, res importText 的結果 }，
+  // 本機沒有帳號、檔案裡也沒有能用的帳號＝null。devCovered 拿它試算「合併進來會不會多什麼」（2026-12-12 第四輪複審）
+  function mergePlan(data) {
     var st = readProfiles() || { v: 1, current: null, defaultId: null, list: [] };
     var local = loadGames(), inGames = data.games.filter(validGame);
     var res = { ok: true, profiles: 0, merged: 0, games: 0, recs: 0, skipProfiles: [], dup: 0, bad: data.games.length - inGames.length, orphan: 0, cap: 0 };
@@ -545,7 +588,7 @@
       Object.keys(p).forEach(function (k) { if (!own(q, k)) q[k] = p[k]; });
       res.merged++;
     });
-    if (!st.list.length) return { ok: false, error: 'bad' }; // 本機沒有帳號、檔案裡也沒有能用的帳號（實際上開頁就一定有一個）
+    if (!st.list.length) return null;
     if (!st.current || !byId[st.current]) st.current = st.list[0].id;
     if (!st.defaultId || !byId[st.defaultId]) st.defaultId = st.list[0].id;
     // 紀錄
@@ -569,22 +612,304 @@
     });
     pruneRecs(rs, games);
     Object.keys(rs.recs).forEach(function (k) { if (freshR[k]) res.recs++; });
-    // 寫：三個都成功才算數
-    try {
-      localStorage.setItem(GKEY, JSON.stringify(games));
-      localStorage.setItem(RKEY, JSON.stringify(rs));
-      localStorage.setItem(PKEY, JSON.stringify(st));
-    } catch (e) {
-      [PKEY, GKEY, RKEY].forEach(function (k) {
-        try { if (raw[k] === null) localStorage.removeItem(k); else localStorage.setItem(k, raw[k]); } catch (e2) { /* 原本就放得下的值，放回去不會更大 */ }
-      });
-      return { ok: false, error: isQuota(e) ? 'quota' : 'save' };
+    return { st: st, games: games, rs: rs, res: res };
+  }
+
+  // ---------------------------------------------------------- 搬家：整台裝置的紀錄（2026-12-12）
+  // 網站從 github.io 搬到自己的網域：localStorage 照網域（origin）分開，換了網址就是空的。這裡把這台裝置上「使用者的紀錄」包成一個信封，
+  // 設定頁的「匯出紀錄」「複製成文字」「匯入紀錄」與搬家網址的 #import=（app.js）都用它：
+  //   { app: 'banqi', format: 1, exportedAt ISO 時間, version 網頁的版本號, data: { 鍵: 值 } }
+  // 跟上面紀錄頁的「匯出、匯入」不一樣：那個只帶帳號、紀錄、棋譜，匯入是合併；這個帶 DEV_KEYS 的每一個鍵，匯入是整台覆蓋（devWrite）
+  // 或合併（devMerge：這台已經有戰績時的預設，跑的是紀錄頁的合併，再補上這台沒有的設定與存檔）。
+  // 兩種檔都是 app 'banqi'、format 1：有 data（物件）的是這一種，有 profiles／games（陣列）的是紀錄頁那一種。
+  // 不帶的：快取（sw.js 的 banqi-<版本號>、banqi-music：網站的檔與曲子，不是使用者的紀錄；新網址自己會再抓），
+  //   同一個網域上別的 App 的鍵（github.io 上的五子棋 gomoku.*）。沒有 sessionStorage、IndexedDB。
+  // 隱私：data 裡只有 localStorage 原本存著的東西（JSON 的鍵放 JSON.parse 後的值，banqi.lang 是原本的字串），不加別的。
+  // 不是使用者的紀錄、不放進 DEV_KEYS 的鍵：banqi.movedAt（搬家版在舊網址記「什麼時候帶走了幾盤」，app.js 的 moveAway；只在舊網址上、只給搬家版自己看）、
+  // banqi.pendingImport（新網址上帶來了還沒選的那一份）、banqi.importSeen（新網址上回答過的那幾份的指紋，devFingerprint；app.js）。
+  // **要在 DEV_KEYS 加一個鍵，一定要把 DEV_FORMAT 加 1**：舊版的 devParse 看到不認得的鍵會整份不收（'key'），format 變大它才會說「請先更新」；
+  // 新版要照樣收 format 1 的信封（少那個鍵＝那個鍵沒有）。README「紀錄搬家」也寫了這一條
+  var DEV_FORMAT = 1;
+  var DEV_KEYS = [
+    { key: 'banqi.settings.v1', json: true, name: 'settings' }, // 設定（app.js 的 SETTINGS_KEY；檢查由 app.js 給）
+    { key: 'banqi.lang', json: false, name: 'lang' },           // 第二步 a 的語言（i18n.js 的 LKEY：設定裡沒有 lang 時才讀）
+    { key: PKEY, json: true, name: 'profiles' },                 // 帳號（含積分、成就）
+    { key: GKEY, json: true, name: 'games' },                    // 每盤的紀錄（戰績）
+    { key: RKEY, json: true, name: 'recs' },                     // 棋譜（棋局回放）
+    { key: 'banqi.resume.v1', json: true, name: 'resume' }      // 沒下完的盤（app.js 的 RESUME_KEY；檢查由 app.js 給）。要對帳號，所以排在帳號後面
+  ];
+  function plainObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  // 每個鍵：程式平常讀它的時候收不收（整個丟掉、整個換成預設的＝不收）。陣列、清單裡個別看不懂的那幾筆，平常讀的時候就是靜靜略過，這裡也照樣不擋。
+  // 設定與沒下完的盤的檢查在 app.js（readSettings 的 loadSettings、readResume），由呼叫的人用 check 傳進來：{ 鍵: function (值, info) }；
+  // info.hasProfile(id)＝這份 data 裡有沒有這個帳號（存檔要對帳號）。沒有檢查的鍵一律不收
+  var DEV_CHECK = {};
+  DEV_CHECK['banqi.lang'] = function (v) { return v === 'zh-TW' || v === 'en'; }; // ＝ i18n.js 的 detect 認得的兩個值
+  DEV_CHECK[PKEY] = function (v) { return !!cleanProfiles(clone(v)); };           // readProfiles
+  DEV_CHECK[GKEY] = function (v) { return Array.isArray(v); };                     // loadGames：不是陣列＝整串當成空的
+  DEV_CHECK[RKEY] = function (v) { return plainObj(v) && plainObj(v.recs); };      // readRecStore：不是物件、recs 不是物件＝當成空的
+  function devInfo(data) {
+    var ids = {}, st = own(data, PKEY) && plainObj(data[PKEY]) ? cleanProfiles(clone(data[PKEY])) : null;
+    if (st) st.list.forEach(function (p) { ids[p.id] = true; });
+    return { hasProfile: function (id) { return typeof id === 'string' && own(ids, id); } };
+  }
+  function devOk(key, v, data, check) {
+    var fn = own(DEV_CHECK, key) ? DEV_CHECK[key] : check && own(check, key) ? check[key] : null;
+    if (typeof fn !== 'function') return false;
+    try { return !!fn(v, devInfo(data)); } catch (e) { return false; }
+  }
+  // 這台裝置的信封。讀不了的、程式平常讀的時候也不收的鍵不放（放了，對面也匯不進去）；一個鍵都沒有＝data 是空的
+  function devEnvelope(version, check, now) {
+    var data = {};
+    DEV_KEYS.forEach(function (s) {
+      var raw = null;
+      try { raw = localStorage.getItem(s.key); } catch (e) { raw = null; }
+      if (raw === null || raw === undefined) return;
+      var v = raw;
+      if (s.json) { try { v = JSON.parse(raw); } catch (e) { return; } }
+      data[s.key] = v;
+      if (!devOk(s.key, v, data, check)) delete data[s.key];
+    });
+    return { app: 'banqi', format: DEV_FORMAT, exportedAt: new Date(typeof now === 'number' ? now : Date.now()).toISOString(),
+      version: typeof version === 'string' ? version : '', data: data };
+  }
+  // 收到的信封（文字或 parse 好的物件）。回傳 { ok: true, env, data, skipped } 或 { ok: false, error, key?, name? }：
+  //   'bad' 不是這種信封（讀不了、app 不對、欄位少了或多了、型別不對）；'newer' format 比這一版新（1 到 DEV_FORMAT 都收：舊版做的照收，少的鍵＝沒有）；
+  //   'key' data 裡有不認得的鍵（key）；'empty' data 是空的；
+  //   'value' 每一個鍵的值都是程式平常讀的時候不收的（key、name＝第一個的 DEV_KEYS 的 name）。
+  // 2026-12-12 複審：只有幾個鍵不收的時候不再整份不收——那幾個略過（skipped：[{ key, name }]，確認框說一聲），data 只留收的鍵、env.data 也換成它
+  // （「保存原本的紀錄」那份檔是原本存著的值，可能有一個鍵原本就壞了；整份不收的話，好的那幾個也匯不回來）。覆蓋時略過的鍵這台的不動（devWrite 的 keep）
+  function devParse(input, check) {
+    var env = input, bad = { ok: false, error: 'bad' };
+    if (typeof input === 'string') { try { env = JSON.parse(input); } catch (e) { return bad; } }
+    if (!plainObj(env) || env.app !== 'banqi') return bad;
+    if (typeof env.format === 'number' && env.format % 1 === 0 && env.format > DEV_FORMAT) return { ok: false, error: 'newer' };
+    if (typeof env.format !== 'number' || env.format % 1 !== 0 || env.format < 1 || Object.keys(env).sort().join(',') !== 'app,data,exportedAt,format,version' ||
+      typeof env.exportedAt !== 'string' || isNaN(Date.parse(env.exportedAt)) || typeof env.version !== 'string' || !plainObj(env.data)) return bad;
+    var data = env.data, ks = Object.keys(data), known = {}, keep = {}, skipped = [];
+    DEV_KEYS.forEach(function (s) { known[s.key] = s; });
+    for (var i = 0; i < ks.length; i++) if (!own(known, ks[i])) return { ok: false, error: 'key', key: ks[i] };
+    if (!ks.length) return { ok: false, error: 'empty' };
+    for (var j = 0; j < DEV_KEYS.length; j++) {
+      var s = DEV_KEYS[j];
+      if (!own(data, s.key)) continue;
+      if ((!s.json && typeof data[s.key] !== 'string') || !devOk(s.key, data[s.key], data, check)) skipped.push({ key: s.key, name: s.name });
+      else keep[s.key] = data[s.key];
     }
-    st.list.forEach(function (p) { achSync(p.id, null, now); });
-    return res;
+    if (!Object.keys(keep).length) return { ok: false, error: 'value', key: skipped[0].key, name: skipped[0].name };
+    if (skipped.length) env = { app: env.app, format: env.format, exportedAt: env.exportedAt, version: env.version, data: keep };
+    return { ok: true, env: env, data: skipped.length ? keep : data, skipped: skipped };
+  }
+  // 整台覆蓋：DEV_KEYS 每一個鍵，data 裡有的寫進去、沒有的刪掉（留著的話，對不上帳號的紀錄、存檔會混在一起）。
+  // 先把原本的字串留在記憶體裡；任何一個寫不進去就全部放回原樣：先把 DEV_KEYS 裡已經改掉的鍵都刪掉、再一個一個放回原本有的（還是原本那個值的鍵不動）
+  // （一邊放回一邊還留著剛寫進去的新值的話，新的大、舊的也大，加起來可能放不下——2026-12-12 複審抓到的：放回戰績時存不下，戰績就沒了）。
+  // 回傳 { ok: true } 或 { ok: false, error: 'quota'|'save' }；連放回去都失敗（理論上不會：原本就放得下）＝{ ok: false, error: 'restore', cause: 'quota'|'save',
+  //   original: { 鍵: 原本的字串 } }——呼叫的人要讓他把原本的紀錄存成檔案（app.js 的「保存原本的紀錄」，devRawEnvelope 包成信封）。
+  // keep＝[鍵]：這幾個鍵這台的不動（devParse 略過的鍵：信封裡那一項讀不了，不拿來蓋掉這台的；2026-12-12 複審）
+  function devWrite(data, keep) {
+    var raw = {};
+    DEV_KEYS.forEach(function (s) { try { raw[s.key] = localStorage.getItem(s.key); } catch (e) { raw[s.key] = null; } });
+    try {
+      DEV_KEYS.forEach(function (s) {
+        if (keep && keep.indexOf(s.key) >= 0) return;
+        if (own(data, s.key)) localStorage.setItem(s.key, s.json ? JSON.stringify(data[s.key]) : String(data[s.key]));
+        else localStorage.removeItem(s.key);
+      });
+    } catch (e) {
+      // 還是原本的那個值的鍵（還沒寫到、或寫的時候就失敗了）不動；別的先全部刪掉、再放回原本的
+      var cause = isQuota(e) ? 'quota' : 'save', lost = false;
+      var same = function (k) { try { return localStorage.getItem(k) === raw[k]; } catch (e5) { return false; } };
+      var redo = DEV_KEYS.filter(function (s) { return !same(s.key); });
+      redo.forEach(function (s) { try { localStorage.removeItem(s.key); } catch (e2) { lost = true; } });
+      redo.forEach(function (s) {
+        if (raw[s.key] === null) return;
+        try { localStorage.setItem(s.key, raw[s.key]); } catch (e3) { lost = true; }
+      });
+      if (!lost) DEV_KEYS.forEach(function (s) { if (!same(s.key)) lost = true; });
+      if (lost) return { ok: false, error: 'restore', cause: cause, original: raw };
+      return { ok: false, error: cause };
+    }
+    return { ok: true };
+  }
+  // devWrite 放不回去時給的原本的字串（{ 鍵: 字串或 null }）→ 一份信封（跟「匯出整台紀錄」同一種，之後匯得回來）。
+  // JSON 的鍵 parse 不了的（原本就壞掉、程式平常也讀不到）不放。值照原本存著的放、不另外檢查：其中一個鍵過不了 devOk 也匯得回來
+  // （devParse 略過那一個鍵、確認框說一聲，別的照收；2026-12-12 複審）
+  function devRawEnvelope(raw, version, now) {
+    var data = {};
+    DEV_KEYS.forEach(function (s) {
+      var v = raw && own(raw, s.key) ? raw[s.key] : null;
+      if (typeof v !== 'string') return;
+      if (s.json) { try { v = JSON.parse(v); } catch (e) { return; } }
+      data[s.key] = v;
+    });
+    return { app: 'banqi', format: DEV_FORMAT, exportedAt: new Date(typeof now === 'number' ? now : Date.now()).toISOString(),
+      version: typeof version === 'string' ? version : '', data: data };
+  }
+  // 合併（2026-12-12 複審：這台已經有戰績時的預設）：信封換成紀錄頁備份檔的樣子，跑紀錄頁的合併（importText：帳號照 id、紀錄照 ts 取聯集，不刪這台的東西）；
+  // 設定、舊的語言鍵、沒下完的盤只在這台還沒有的時候補上（這台的照舊）。存檔要對得上合併後的帳號（check[存檔] 拿 hasProfile＝這台合併後的帳號）；
+  // opts.noResume＝不補存檔（這一頁正在下一盤）。回傳 importText 的結果，ok 時多 filled：[補上的鍵的 name]、
+  // switched：現在用的帳號換成了帶進來的同名帳號（盤數比較多）的 id，沒換＝null（devPreferRicher）
+  function devToBackup(env) {
+    var d = env && plainObj(env.data) ? env.data : {}, st = own(d, PKEY) && plainObj(d[PKEY]) ? cleanProfiles(clone(d[PKEY])) : null;
+    return { app: 'banqi', format: BACKUP_FORMAT, exported: env && env.exportedAt, version: env && typeof env.version === 'string' ? env.version : '',
+      profiles: st ? st.list : [], games: Array.isArray(d[GKEY]) ? d[GKEY] : [],
+      recs: plainObj(d[RKEY]) && plainObj(d[RKEY].recs) ? d[RKEY].recs : {} };
+  }
+  var DEV_FILL = ['banqi.settings.v1', 'banqi.lang', 'banqi.resume.v1'];
+  // 合併以後的同名帳號（2026-12-12 複審）：新網址先開過一次就有一個自己建的「玩家」（幾盤），舊網址帶來的「玩家」（id 不同）是另一個帳號——
+  // 兩個都留著（不自動併、不刪），但現在用的帳號的盤數比帶進來的同名帳號少的話，改用帶進來的那一個（盤數最多的）；不然看起來像積分不見了，
+  // 他可能刪錯（刪帳號會連紀錄一起刪）。ids＝這一次合併新加進來的帳號 id（2026-12-12 第四輪複審：原本是帶進來的全部帳號，
+  // 他換回自己的帳號以後，舊網址每帶來一次、按一次合併，就又被換回盤數多的那一個）。回傳換過去的 id，沒換＝null
+  function devPreferRicher(ids) {
+    var cur = current();
+    if (!cur) return null;
+    var games = loadGames(), count = function (id) { return games.filter(function (g) { return g.pid === id; }).length; };
+    var best = null, most = count(cur.id);
+    ids.forEach(function (id) {
+      var p = profile(id);
+      if (!p || p.id === cur.id || p.name !== cur.name) return;
+      var n = count(p.id);
+      if (n > most) { best = p; most = n; }
+    });
+    return best && setCurrent(best.id) ? best.id : null;
+  }
+  function devMerge(env, check, now, opts) {
+    var had = {};
+    profileList().forEach(function (p) { had[p.id] = true; });
+    var bk = devToBackup(env), r = importText(JSON.stringify(bk), now);
+    if (!r.ok) return r;
+    r.switched = devPreferRicher(bk.profiles.map(function (p) { return p.id; }).filter(function (id) { return !own(had, id); }));
+    var d = env.data, info = { hasProfile: function (id) { return typeof id === 'string' && !!profile(id); } };
+    r.filled = [];
+    DEV_KEYS.forEach(function (s) {
+      if (DEV_FILL.indexOf(s.key) < 0 || !own(d, s.key)) return;
+      if (s.key === 'banqi.resume.v1' && opts && opts.noResume) return;
+      var cur = null;
+      try { cur = localStorage.getItem(s.key); } catch (e) { return; }
+      if (cur !== null) return;
+      var fn = own(DEV_CHECK, s.key) ? DEV_CHECK[s.key] : check && own(check, s.key) ? check[s.key] : null, ok = false;
+      try { ok = typeof fn === 'function' && !!fn(d[s.key], info); } catch (e) { ok = false; }
+      if (!ok) return;
+      try { localStorage.setItem(s.key, s.json ? JSON.stringify(d[s.key]) : String(d[s.key])); r.filled.push(s.name); } catch (e) { /* 存不下：這一項不補 */ }
+    });
+    return r;
+  }
+  // 這份信封合併進來會不會多什麼（搬家網址又帶來一次舊的紀錄：不會多＝不用再問）。2026-12-12 第四輪複審：原本只比每一盤的 ts 與每個帳號的 id，
+  // 到了 500 盤上限（新網址把最舊的丟了）、8 個帳號滿了（帶來的帳號本來就加不進來）的人每次打開舊圖示都被問一次。
+  // 現在照合併的規則在記憶體裡試算一次（mergePlan，不寫）：新加的帳號、新加的盤（照 500 盤上限截過以後）、新加的棋譜都是 0＝covered。
+  // 帳號上的積分、成就，與設定、語言、存檔不算（舊網址帶來的是比較舊的那一份）。刪過的帳號試算會加回來＝不是 covered（app.js 另外記處理過的那幾份，banqi.importSeen）
+  function devCovered(data) {
+    var plan = mergePlan(devToBackup({ data: plainObj(data) ? data : {} }));
+    return !!plan && !plan.res.profiles && !plan.res.games && !plan.res.recs;
+  }
+  // 一份信封的 data 的指紋（app.js 的 banqi.importSeen 用：同一份紀錄回答過就不再問）：JSON 字串的 53 位元雜湊（cyrb53），寫成 36 進位。
+  // 不看 exportedAt（舊網址每次打開都重包一次，時間不同、紀錄一樣）
+  function devFingerprint(data) {
+    var s = JSON.stringify(plainObj(data) ? data : {}), h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return 's' + s.length.toString(36) + '-' + (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  // 確認框用的摘要：{ profiles: [{ name, rating: { 玩法: 分數 } }], games 盤數, recs 棋譜數, resume 有沒有沒下完的盤, settings 有沒有設定,
+  //   last 最後一盤結束的時間（沒有盤＝null） }。數的是程式平常讀得到的（看不懂的那幾筆不算）
+  function devSummary(data) {
+    data = data || {};
+    var out = { profiles: [], games: 0, recs: 0, resume: own(data, 'banqi.resume.v1'), settings: own(data, 'banqi.settings.v1'), last: null };
+    var st = own(data, PKEY) && plainObj(data[PKEY]) ? cleanProfiles(clone(data[PKEY])) : null;
+    if (st) st.list.forEach(function (p) {
+      var rt = {};
+      if (p.rating) MODES.concat(Object.keys(p.rating)).forEach(function (m) { if (own(p.rating, m) && !own(rt, m)) rt[m] = p.rating[m].r; });
+      out.profiles.push({ name: p.name, rating: rt });
+    });
+    if (Array.isArray(data[GKEY])) data[GKEY].forEach(function (g) {
+      if (!validGame(g)) return;
+      out.games++;
+      if (out.last === null || timeOf(g) > out.last) out.last = timeOf(g);
+    });
+    if (plainObj(data[RKEY]) && plainObj(data[RKEY].recs)) out.recs = Object.keys(data[RKEY].recs).filter(function (k) { return validRec(data[RKEY].recs[k]); }).length;
+    return out;
+  }
+
+  // 搬家網址的 #import= 那一段：信封 → JSON → UTF-8 →（有 CompressionStream、而且壓了比較小）gzip → base64url（沒有補位的 =）。
+  // 解的一邊看開頭兩個位元組：1f 8b＝gzip（要 DecompressionStream），不然就是 JSON 的 UTF-8（JSON 一定是 { 開頭）。
+  // 搬家時兩邊是同一台裝置的同一個瀏覽器，舊網址壓得了、新網址就解得了。
+  var DEV_UNZIP_MAX = 16 * 1024 * 1024; // 解開最多 16 MB（localStorage 一個網域大約 5 MB；擋惡意的小網址解出超大的東西）
+  function b64u(bytes) {
+    var s = '';
+    for (var i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function unb64u(str) {
+    if (typeof str !== 'string' || !/^[A-Za-z0-9_-]+$/.test(str)) throw new Error('b64');
+    var s = atob(str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4)), out = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  // bytes 流過一個 TransformStream（壓縮或解壓縮），超過 max 個位元組就丟錯
+  function pump(bytes, ts, max) {
+    var rd = new Blob([bytes]).stream().pipeThrough(ts).getReader(), parts = [], n = 0;
+    function step() {
+      return rd.read().then(function (r) {
+        if (r.done) {
+          var out = new Uint8Array(n), o = 0;
+          parts.forEach(function (p) { out.set(p, o); o += p.length; });
+          return out;
+        }
+        n += r.value.length;
+        if (max && n > max) {
+          try { var c = rd.cancel(); if (c && c.then) c.then(null, function () { /* 無 */ }); } catch (e) { /* 無 */ }
+          throw new Error('big');
+        }
+        parts.push(r.value);
+        return step();
+      });
+    }
+    return step();
+  }
+  // 信封 → 網址的那一段（Promise）。gzip＝true／false 強制壓或不壓（測試用）；省略＝有 CompressionStream 而且比較小才壓
+  function devEncode(env, gzip) {
+    var plain = new TextEncoder().encode(JSON.stringify(env));
+    if (gzip === false || typeof CompressionStream !== 'function') return Promise.resolve(b64u(plain));
+    return pump(plain, new CompressionStream('gzip')).then(function (z) {
+      return b64u(gzip === true || z.length < plain.length ? z : plain);
+    }, function () { return b64u(plain); });
+  }
+  // 網址的那一段 → { text } 或 { error: 'bad'（不是 base64url、不是 UTF-8、解壓縮失敗、太大）| 'unzip'（壓縮過，這個瀏覽器沒有 DecompressionStream） }。
+  // 只解出文字；收不收由 devParse 決定（跟手動匯入一樣）
+  function devDecode(payload) {
+    var bytes;
+    try { bytes = unb64u(payload); } catch (e) { return Promise.resolve({ error: 'bad' }); }
+    var gz = bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+    if (gz && typeof DecompressionStream !== 'function') return Promise.resolve({ error: 'unzip' });
+    var p = gz ? pump(bytes, new DecompressionStream('gzip'), DEV_UNZIP_MAX) : Promise.resolve(bytes);
+    return p.then(function (b) {
+      if (b.length > DEV_UNZIP_MAX) return { error: 'bad' };
+      return { text: new TextDecoder('utf-8', { fatal: true }).decode(b) };
+    }).then(null, function () { return { error: 'bad' }; });
+  }
+  // 搬家版轉到新網址時用：網址的那一段不超過 max 個字。太長先拿掉棋譜（banqi.recs.v1；帳號、積分、戰績、設定、存檔照帶），
+  // 還是太長＝不帶（null，新網址那邊用「匯出紀錄」的檔案）。回傳 Promise：{ payload, dropped: [拿掉的鍵] } 或 null（data 是空的、太長）
+  function devHashPayload(env, max) {
+    if (!env || !plainObj(env.data) || !Object.keys(env.data).length) return Promise.resolve(null);
+    return devEncode(env).then(function (p) {
+      if (p.length <= max) return { payload: p, dropped: [] };
+      if (!own(env.data, RKEY)) return null;
+      var lite = clone(env);
+      delete lite.data[RKEY];
+      if (!Object.keys(lite.data).length) return null;
+      return devEncode(lite).then(function (q) { return q.length <= max ? { payload: q, dropped: [RKEY] } : null; });
+    });
   }
 
   root.BanqiStats = {
+    DEV_FORMAT: DEV_FORMAT, DEV_KEYS: DEV_KEYS, devEnvelope: devEnvelope, devParse: devParse, devWrite: devWrite, devSummary: devSummary,
+    devEncode: devEncode, devDecode: devDecode, devHashPayload: devHashPayload, cleanProfiles: cleanProfiles,
+    devRawEnvelope: devRawEnvelope, devToBackup: devToBackup, devMerge: devMerge, devCovered: devCovered, devFingerprint: devFingerprint,
     exportData: exportData, exportText: exportText, importText: importText, BACKUP_FORMAT: BACKUP_FORMAT, MAX_GAMES: MAX_GAMES,
     PKEY: PKEY, GKEY: GKEY, RKEY: RKEY, MAX_RECS: MAX_RECS, saveRec: saveRec, recOf: recOf, recSet: recSet, MAX_PROFILES: MAX_PROFILES, NAME_MAX: NAME_MAX, MODES: MODES, LEVELS: LEVELS, REASONS: REASONS,
     initProfiles: initProfiles, profileList: profileList, profile: profile, current: current, setCurrent: setCurrent,

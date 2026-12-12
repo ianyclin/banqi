@@ -12,6 +12,24 @@
   var MUS = window.BanqiMusic || { setEnabled: function () {}, setStyle: function () {}, duck: function () { return false; } }; // 背景音樂（music.js）；沒載到、曲目是空的就不出聲
   function vurl(p) { return typeof window.vurl === 'function' ? window.vurl(p) : p; } // 帶版本號的網址（index.html 的 vurl；單一檔案版沒有就照舊）
   var TEST = window.BANQI_RELEASE !== true && /[?&]test=1(?:&|$)/.test(location.search);
+  // 搬家（2026-12-12；見下面「搬家」那一段）：搬家網址帶來的紀錄 #import=<payload>。index.html 的第一支 script 已經讀出來放在 BANQI_HASH_IMPORT、
+  // 從網址拿掉了（history.replaceState；比任何別的 script 都早，見 index.html 開頭）；沒有那一支（單一檔案版、測試）才在這裡讀、拿掉。
+  // 不留在網址列、上一頁、書籤、之後分享出去的網址裡。# 後面那一段（fragment）瀏覽器本來就不會送給伺服器——網站主機的紀錄裡也沒有，只在這台裝置上。
+  // null＝網址沒有 #import=
+  var HASH_IMPORT = typeof window.BANQI_HASH_IMPORT === 'string' ? window.BANQI_HASH_IMPORT : takeHashImport();
+  function takeHashImport() {
+    var h = String(location.hash || '');
+    if (h.indexOf('#import=') !== 0) return null;
+    try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
+    return h.slice('#import='.length);
+  }
+  // 搬家版（只給 github.io 的最後一版：tools/release.py --moved-to 網址 在 dist/ 的 index.html 改 BANQI_MOVED_TO）：新網址，不是搬家版＝null。
+  // 只收 https、以 / 結尾、不是這個網域（免得轉回自己）
+  var MOVED_TO = movedTarget(window.BANQI_MOVED_TO);
+  function movedTarget(u) {
+    if (typeof u !== 'string' || !/^https:\/\/[^\s#?"'<>\\]+\/$/.test(u)) return null;
+    try { var x = new URL(u); return x.origin === location.origin ? null : x.href; } catch (e) { return null; }
+  }
   var HIDDEN = E.HIDDEN;
 
   function $(id) { return document.getElementById(id); }
@@ -99,7 +117,11 @@
     return null;
   }
   function loadSettings() {
-    try { var o = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch (e) { return {}; }
+    try { var o = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); return settingsOk(o) ? o : {}; } catch (e) { return {}; }
+  }
+  // 存著的設定收不收：要是物件（不是陣列）；不是＝整個當成沒設定。每一項不認得的值由 readSettings 換回預設（不擋）。搬家的匯入檢查也用這一支
+  function settingsOk(o) {
+    return !!o && typeof o === 'object' && !Array.isArray(o);
   }
   function saveSettings(patch) {
     var o = loadSettings();
@@ -1427,7 +1449,7 @@
   function recordGame(res) {
     G.lastBadge = null;
     G.lastAch = [];
-    if (!G.gameTs || !G.pid) return null;
+    if (FROZEN || !G.gameTs || !G.pid) return null; // 搬家的匯入寫好、等重新載入：不再寫（見 devFreeze）
     var ex = GS.find(G.gameTs);
     if (ex && ex.at !== G.recAt) return null; // 同一盤在別的視窗已經記過
     var rec = {
@@ -1623,14 +1645,433 @@
   function importDone(r) {
     renderRecords();
     renderProfileBtn();
+    if (!r.ok && r.error === 'restore') { devWriteFail(r); return r; } // 存不下、原本的也放不回去（stats.js 的 importText）：讓他把原本的紀錄存成檔案
     showDialog(importMsg(r), [{ label: t('io.ok'), primary: true }]);
     return r;
   }
   function importFile(f) {
     var rd = new FileReader();
-    rd.onload = function () { importDone(GS.importText(String(rd.result))); };
+    rd.onload = function () { var s = String(rd.result); if (isDevText(s)) devOffer(s); else importDone(GS.importText(s)); }; // 設定頁「匯出紀錄」的檔：走搬家的覆蓋
     rd.onerror = function () { importDone({ ok: false, error: 'bad' }); };
     rd.readAsText(f);
+  }
+
+  // ------------------------------------------------------------ 搬家：整台裝置的紀錄（設定頁「紀錄搬家」；2026-12-12。信封的樣子、帶哪些鍵見 stats.js 最下面「搬家」）
+  // 匯出：「匯出紀錄」存一個檔 banqi-records-YYYYMMDD.json（iOS 有分享檔案就開分享表，跟紀錄頁的匯出一樣）；「複製成文字」放進剪貼簿。
+  // 匯入：「匯入整台紀錄」選檔、或「貼上文字匯入」→ 嚴格檢查（devParse）→ 確認框列出這份有什麼 → 這台沒有戰績：「把紀錄搬進來」（整台覆蓋）；
+  //   有戰績：預設「合併到這台」（devMerge），「覆蓋這台裝置上的紀錄」是次要的 → 寫（寫不進去全部放回）→ 重新載入 → 說一聲（＋加到主畫面的說明）。
+  // 搬家網址的 #import=（devFromHash）跟手動匯入走同一條：同一個檢查、同一個確認框；這台已經都有了就不問（同一份舊紀錄又帶來一次）。
+  // 搬家版（MOVED_TO）：開頁就說「暗棋搬家了」，帶著這台裝置的信封轉到新網址（moveAway）。
+  var DEV_HASH_MAX = 1000000; // #import= 那一段最多幾個字（Chrome 網址上限 2 MB、Firefox 1 MB；超過先拿掉棋譜，見 stats.js 的 devHashPayload）
+  var MOVED_MS = 1800;        // 「暗棋搬家了」至少停多久才轉走（看得到那一句）
+  var lastDev = null;         // 測試小門：最後一次匯出、複製的 { name, text }
+  function devChecks() { var c = {}; c[SETTINGS_KEY] = settingsOk; c[RESUME_KEY] = resumeOk; return c; }
+  function devEnvelope() { return GS.devEnvelope(window.BANQI_VERSION || '', devChecks()); }
+  function devFileName(d) { return 'banqi-records-' + d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2) + '.json'; }
+  // 這段文字是搬家的信封嗎（app 'banqi'、有 data）；紀錄頁的備份檔沒有 data
+  function isDevText(s) {
+    var o = null;
+    try { o = JSON.parse(s); } catch (e) { return false; }
+    return !!o && typeof o === 'object' && !Array.isArray(o) && o.app === 'banqi' && Object.prototype.hasOwnProperty.call(o, 'data');
+  }
+  // 紀錄頁的備份檔（app 'banqi'、profiles 是陣列、沒有 data）：設定頁選到這種檔就照紀錄頁的合併
+  function isBackupText(s) {
+    var o = null;
+    try { o = JSON.parse(s); } catch (e) { return false; }
+    return !!o && typeof o === 'object' && !Array.isArray(o) && o.app === 'banqi' && Array.isArray(o.profiles) && !Object.prototype.hasOwnProperty.call(o, 'data');
+  }
+  function devStatus(msg) { $('mvStatus').textContent = msg; }
+  function saveFile(name, text) {
+    var file = null;
+    if (isIOS() && navigator.share && navigator.canShare && typeof File === 'function') {
+      try { file = new File([text], name, { type: 'application/json' }); if (!navigator.canShare({ files: [file] })) file = null; } catch (e) { file = null; }
+    }
+    if (!file) { downloadText(name, text); return; }
+    navigator.share({ files: [file] }).catch(function (e) { if (!e || e.name !== 'AbortError') downloadText(name, text); });
+  }
+  function devExport() {
+    var text = JSON.stringify(devEnvelope()), name = devFileName(new Date());
+    lastDev = { name: name, text: text };
+    saveFile(name, text);
+    devStatus('');
+  }
+  // 剪貼簿：navigator.clipboard（要 https、要在點按裡）；不行就用隱藏的 textarea＋execCommand('copy')；都不行就請他改存檔
+  function copyText(text) {
+    function legacy() {
+      var ta = document.createElement('textarea'), ok = false;
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '0'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+      return ok;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(function () { return true; }, legacy);
+    return Promise.resolve(legacy());
+  }
+  function devCopy() {
+    var text = JSON.stringify(devEnvelope());
+    lastDev = { name: null, text: text };
+    return copyText(text).then(function (ok) { devStatus(t(ok ? 'mv.copied' : 'mv.copyFail')); return ok; });
+  }
+  function devErrText(r) {
+    if (r.error === 'newer') return t('mv.newer');
+    if (r.error === 'key') return t('mv.badKey', { key: r.key });
+    if (r.error === 'value') return t('mv.badValue', { what: t('mv.k.' + r.name) });
+    if (r.error === 'empty') return t('mv.empty');
+    if (r.error === 'unzip') return t('mv.unzip');
+    return t('mv.bad');
+  }
+  // 確認框的字（2026-12-12 複審：不寫匯出的日期，改寫兩邊最後一盤的時間——搬家網址可能是很久以前的舊紀錄又帶來一次）：
+  // 這份是哪一版；每個帳號的積分（超過 DEV_SUM_ROWS 個帳號併成一行，只列名字）；幾盤戰績、幾盤棋譜；有沒有沒下完的盤、設定；
+  // 這份最後一盤、這台最後一盤（這台有戰績才寫）。這台有戰績：說合併與覆蓋差在哪；這台的最後一盤比這份的新：另外警告；這台有沒下完的盤：說會不會被換掉
+  var DEV_SUM_ROWS = 3;
+  function dateTime(ms) {
+    var d = new Date(ms);
+    return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  function devSummaryText(env, s, here) {
+    var L = [];
+    L.push(t('mv.sumHead', { version: env.version || '?' }));
+    if (s.profiles.length > DEV_SUM_ROWS) L.push(t('mv.sumProfiles', { n: s.profiles.length, names: s.profiles.map(function (p) { return p.name; }).join(t('io.sep')) }));
+    else s.profiles.forEach(function (p) {
+      var rs = Object.keys(p.rating).map(function (m) { return t('mv.sumRating', { mode: I18N.has('mode.' + m) ? t('mode.' + m) : m, r: Math.round(p.rating[m]) }); });
+      L.push(t('mv.sumProfile', { name: p.name, ratings: rs.length ? rs.join(t('io.sep')) : t('mv.sumNoRating') }));
+    });
+    L.push(t('mv.sumGames', { n: s.games, r: s.recs }));
+    if (s.resume) L.push(t('mv.sumResume'));
+    if (s.settings) L.push(t('mv.sumSettings'));
+    L.push(s.last === null ? t('mv.sumLastNone') : t('mv.sumLast', { date: dateTime(s.last) }));
+    if (here.games && here.last !== null) L.push(t('mv.sumHereLast', { date: dateTime(here.last) }));
+    if (here.games) L.push(t('mv.sumHere', { n: here.games }));
+    if (here.last !== null && (s.last === null || here.last > s.last)) L.push(t('mv.sumNewer'));
+    if (here.resume) L.push(t(here.games ? 'mv.sumResumeOver' : 'mv.sumResumeIn'));
+    L.push(t(here.games ? 'mv.sumAsk' : 'mv.sumAskEmpty'));
+    return L.join('\n');
+  }
+  // 檢查一份信封（文字或物件）；收的話出確認框。onCancel＝按「不要」或不收之後要做的事（開頁時的 #import=：接著問要不要接著下）。
+  // 這台沒有戰績：「把紀錄搬進來」（整台覆蓋）。這台有戰績：預設「合併到這台」（主要鈕、焦點），「覆蓋這台裝置上的紀錄」是紅字的次要鈕。
+  // fromHash（搬家網址帶來的，或上次帶來還沒選的 banqi.pendingImport）：這台有戰績、而且這份合併進來什麼都不會多
+  //   （同一份舊紀錄又帶來一次）＝不問，靜靜說一聲、清掉 banqi.pendingImport。不收（讀不了）也清掉（舊網址那邊的紀錄還在）。
+  //   確認框多一句「不要」＝紀錄還留在舊網址；按「不要」清掉 banqi.pendingImport，按搬進來／合併／覆蓋寫好了才清（寫不進去時見 pendingBack）。
+  // 有幾個鍵讀不了（devParse 的 skipped）：確認框說一聲；覆蓋時那幾個鍵這台的不動。
+  // 2026-12-12 第四輪複審：
+  //   「都已經有了」＝照合併的規則試算一次、什麼都不會多（stats.js 的 devCovered；到了 500 盤上限、8 個帳號滿了也算得對）。
+  //   搬家網址帶來的這一份之前回答過（banqi.importSeen 有它的指紋：搬進來、合併、覆蓋寫好了，按過「不要」，或已經都有了）＝不問、說一聲
+  //   （之後刪掉的帳號不會被同一份帶回來）。
+  //   帳號或戰績那一項讀不了：不給「覆蓋」（覆蓋會留下這台的帳號配那一份的戰績、或反過來，對不上），只給「合併」與「不要」，說一聲為什麼
+  function devOffer(input, onCancel, fromHash) {
+    var r = GS.devParse(input, devChecks());
+    if (!r.ok) {
+      if (fromHash) pendingClear();
+      showDialog(devErrText(r), [{ label: t('io.ok'), primary: true, onClick: onCancel }]);
+      return r;
+    }
+    var here = GS.devSummary(devEnvelope().data), fp = GS.devFingerprint(r.data);
+    var quiet = !fromHash ? null : here.games > 0 && GS.devCovered(r.data) ? 'mv.covered' : seenHas(fp) ? 'mv.seen' : null;
+    if (quiet) {
+      r.covered = quiet === 'mv.covered';
+      r.seen = quiet === 'mv.seen';
+      pendingClear();
+      seenAdd(fp);
+      devStatus(t(quiet));
+      toast(t(quiet));
+      if (onCancel) onCancel();
+      return r;
+    }
+    var text = devSummaryText(r.env, GS.devSummary(r.data), here), o = { pending: !!fromHash, keep: r.skipped.map(function (s) { return s.key; }), fp: fp };
+    var partial = r.skipped.some(function (s) { return s.key === GS.PKEY || s.key === GS.GKEY; });
+    if (r.skipped.length) text += '\n' + t('mv.skipped', { what: r.skipped.map(function (s) { return t('mv.k.' + s.name); }).join(t('io.sep')) });
+    if (partial) text += '\n' + t('mv.partial');
+    if (fromHash) text += '\n' + t('mv.cancelHash');
+    var no = function () { if (fromHash) { pendingClear(); seenAdd(fp); } if (onCancel) onCancel(); };
+    if (partial) {
+      showDialog(text, [
+        { label: t('mv.cancel'), onClick: no },
+        { label: t('mv.merge'), primary: true, focus: true, onClick: function () { devMergeIn(r.env, onCancel, o); } }
+      ]);
+    } else if (here.games > 0) {
+      showDialog(text, [
+        { label: t('mv.cancel'), onClick: no },
+        { label: t('mv.overwrite'), danger: true, onClick: function () { devApply(r.data, onCancel, o); } },
+        { label: t('mv.merge'), primary: true, focus: true, onClick: function () { devMergeIn(r.env, onCancel, o); } }
+      ]);
+    } else {
+      showDialog(text, [
+        { label: t('mv.cancel'), onClick: no },
+        { label: t('mv.moveIn'), primary: true, focus: true, onClick: function () { devApply(r.data, onCancel, o); } }
+      ]);
+    }
+    return r;
+  }
+  // 存檔的心跳（beat）是匯出那一台的視窗的：這台沒有那個視窗，當成已經放掉（＝那邊 pagehide 時存的樣子），不然 12 秒內重新載入會當成「別的視窗正在下」不問。改的是複本
+  function devNoBeat(data) {
+    var r = data[RESUME_KEY];
+    if (!r || typeof r !== 'object' || Array.isArray(r) || !r.beat) return data;
+    data = JSON.parse(JSON.stringify(data));
+    data[RESUME_KEY].beat = 0;
+    return data;
+  }
+  // 寫進去（整台覆蓋）。寫之前先停掉「接著下」的存檔（G.live＝false、FROZEN）：重新載入時 pagehide 會把這一頁還在下的盤寫回 banqi.resume.v1，蓋掉剛匯入的。
+  // 寫不進去：stats.js 已經全部放回原樣，說一聲、照原樣繼續（連放回去都不行＝devWriteFail 讓他把原本的紀錄存成檔案）。
+  // o.keep＝這台不動的鍵（信封裡讀不了、略過的）；o.pending＝搬家網址帶來的：寫之前先把 banqi.pendingImport 拿掉（騰出空間），寫不進去時見 pendingBack；
+  // o.fp＝這一份的指紋：寫好了記進 banqi.importSeen（seenAdd）
+  var FROZEN = false; // 搬家的匯入寫好了、等重新載入：recordGame、saveResume 什麼都不寫
+  function devApply(data, onCancel, o) {
+    var live = G.live, held = o && o.pending ? pendingTake() : null;
+    data = devNoBeat(data);
+    G.live = false;
+    FROZEN = true;
+    var w = GS.devWrite(data, o && o.keep);
+    if (!w.ok) { FROZEN = false; G.live = live; devWriteFail(w, onCancel, pendingBack(o, held, w)); return w; }
+    seenAdd(o && o.fp);
+    devFreeze();
+    devDone({ kind: 'in' });
+    return w;
+  }
+  // 合併（這台有戰績時的預設；stats.js 的 devMerge）：設定、存檔只補這台沒有的；這一頁正在下一盤時不補存檔，先把這一盤的心跳放掉（重新載入後才問得到接著下）
+  function devMergeIn(env, onCancel, o) {
+    var live = G.live, held = o && o.pending ? pendingTake() : null;
+    if (live) saveResume(true);
+    env = { app: env.app, format: env.format, exportedAt: env.exportedAt, version: env.version, data: devNoBeat(env.data) };
+    G.live = false;
+    FROZEN = true;
+    var r = GS.devMerge(env, devChecks(), Date.now(), { noResume: live });
+    if (!r.ok) {
+      FROZEN = false; G.live = live;
+      var note = pendingBack(o, held, r);
+      if (r.error === 'restore') devWriteFail(r, onCancel, note);
+      else showDialog(importMsg(r) + note, [{ label: t('io.ok'), primary: true, onClick: onCancel }]);
+      return r;
+    }
+    seenAdd(o && o.fp);
+    devFreeze();
+    devDone({ kind: 'merge', r: r });
+    return r;
+  }
+  // 寫好了、重新載入前：還在跑的電腦思考、動畫、計時器都作廢（G.gen、AI.cancel），之後的 recordGame、saveResume 不寫（FROZEN）
+  function devFreeze() {
+    FROZEN = true;
+    G.gen++;
+    try { AI.cancel(); } catch (e) { /* 無 */ }
+    G.thinking = null;
+    G.live = false;
+  }
+  // note＝接在後面的一句（pendingBack：帶來的那一份沒有留著）
+  function devWriteFail(w, onCancel, note) {
+    note = note || '';
+    if (w.error !== 'restore') { showDialog(t('io.saveFail') + note, [{ label: t('io.ok'), primary: true, onClick: onCancel }]); return; }
+    // 放不回去：原本的紀錄還在記憶體裡（w.original）——讓他存成一份信封（跟「匯出整台紀錄」同一種，之後匯得回來）
+    var text = JSON.stringify(GS.devRawEnvelope(w.original, window.BANQI_VERSION || '')), name = devFileName(new Date()).replace('banqi-records-', 'banqi-records-original-');
+    lastRestore = { name: name, text: text };
+    showDialog(t('mv.restoreFail') + note, [
+      { label: t('io.ok'), onClick: onCancel },
+      { label: t('mv.saveOriginal'), primary: true, focus: true, onClick: function () { saveFile(name, text); devWriteFail(w, onCancel, note); } }
+    ]);
+  }
+  // 寫不進去以後，寫之前拿掉的 banqi.pendingImport（held）怎麼辦（2026-12-12 第四輪複審）：存不下（quota）或放不回去（restore）＝不放回去
+  // （最多一百萬字，放回去只會更擠），回一句話接在確認框後面：舊網址下次打開會再帶過來，也可以用檔案匯入。別的錯誤（save）照舊放回去、回 ''。
+  // o.pending＝搬家網址帶來的（存不下 banqi.pendingImport 時 held 是 null，照樣說那一句）
+  function pendingBack(o, held, w) {
+    if (!o || !o.pending) return '';
+    if (w.error === 'quota' || w.error === 'restore') return '\n' + t('mv.pendingDropped');
+    pendingPut(held);
+    return '';
+  }
+  var lastRestore = null; // 測試小門：放不回去時要給他存的 { name, text }
+  // 匯入好了：記一筆（sessionStorage，重新載入後同一個分頁讀得到）再重新載入；重新載入後 devWelcome 說「搬好了」（合併的話是匯入的那一句）＋加到主畫面的說明
+  var DONE_KEY = 'banqi.devDone';
+  function devDone(o) {
+    try { sessionStorage.setItem(DONE_KEY, JSON.stringify(o)); } catch (e) { /* 沒有 sessionStorage：重新載入後就不說了 */ }
+    devReload();
+  }
+  function takeDevDone() {
+    var o = null;
+    try { o = JSON.parse(sessionStorage.getItem(DONE_KEY) || 'null'); sessionStorage.removeItem(DONE_KEY); } catch (e) { o = null; }
+    return o && typeof o === 'object' && (o.kind === 'in' || (o.kind === 'merge' && o.r && o.r.ok)) ? o : null;
+  }
+  // 加到主畫面的說明（新網址上匯入以後）：已經是從主畫面打開的（standalone）不說；iOS 說 Safari 的分享，Android 說瀏覽器的選單，別的（電腦）不說
+  function a2hsText() {
+    var sa = false;
+    try { sa = navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches); } catch (e) { sa = false; }
+    if (sa) return '';
+    if (isIOS()) return t('mv.a2hsIOS');
+    if (/Android/i.test(navigator.userAgent || '')) return t('mv.a2hsAndroid');
+    return '';
+  }
+  // 合併的話（2026-12-12 複審）再說現在用的是哪個帳號（名字、這個玩法的積分、盤數）；有同名的帳號就說兩個都留著、到「帳號」頁看得到各自的盤數
+  function devWelcome(o) {
+    var msg = o.kind === 'merge' ? importMsg(o.r) + '\n' + devNowText() : t('mv.doneIn'), add = a2hsText();
+    showDialog(msg + (add ? '\n' + add : ''), [{ label: t('io.ok'), primary: true, onClick: devNext }]);
+    return msg;
+  }
+  function devNowText() {
+    var p = me(), list = GS.profileList(), seen = {}, dup = [];
+    if (!p) return '';
+    var n = GS.loadGames().filter(function (g) { return g.pid === p.id; }).length;
+    var L = [t('mv.nowUsing', { name: p.name, r: ratingOf(p, curMode()).r, n: n })];
+    list.forEach(function (q) { if (seen[q.name] === 1) dup.push(q.name); seen[q.name] = (seen[q.name] || 0) + 1; });
+    if (dup.length) L.push(t('mv.sameName', { names: dup.join(t('io.sep')) }));
+    return L.join('\n');
+  }
+  function devReload() { location.reload(); }
+  // 設定頁的匯入：選的檔、貼上的字。紀錄頁的備份檔照紀錄頁的合併；別的都當搬家的信封檢查
+  function devImportText(s) {
+    if (isBackupText(s)) return importDone(GS.importText(s));
+    return devOffer(s);
+  }
+  function devImportFile(f) {
+    var rd = new FileReader();
+    rd.onload = function () { devImportText(String(rd.result)); };
+    rd.onerror = function () { devOffer(''); };
+    rd.readAsText(f);
+  }
+  function devPaste() {
+    var s = $('mvText').value.trim();
+    if (!s) { devStatus(t('mv.pasteEmpty')); $('mvText').focus(); return null; }
+    devStatus('');
+    return devImportText(s);
+  }
+  // 開頁時網址帶 #import=：解開（stats.js 的 devDecode）→ 跟手動匯入一樣（devOffer；這台有戰績而且這份的東西都已經有了＝不問）。
+  // 不收、按「不要」、已經都有了：接著問要不要接著下。
+  // 帶來的紀錄只在網址上一次（index.html 開頁就從網址拿掉了）：2026-12-12 複審——解得開就先存進 banqi.pendingImport（{ at, payload }；不在 DEV_KEYS、不匯出），
+  //   重新載入、關掉分頁、還沒選就離開，下次開頁（stored＝從 banqi.pendingImport 讀的）照樣再問，直到他按了搬進來／合併／覆蓋（寫好了）或「不要」。
+  //   存不下（儲存空間滿了）也照樣用記憶體裡的這一份問這一次。舊網址那邊每次轉過來都會再帶一次（新網址合併或已經都有了就不問）
+  var PENDING_KEY = 'banqi.pendingImport';
+  function pendingRead() {
+    try { var o = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); return o && typeof o === 'object' && typeof o.payload === 'string' ? o.payload : null; } catch (e) { return null; }
+  }
+  function pendingSave(p) { try { localStorage.setItem(PENDING_KEY, JSON.stringify({ at: Date.now(), payload: p })); return true; } catch (e) { return false; } }
+  function pendingClear() { try { localStorage.removeItem(PENDING_KEY); } catch (e) { /* 無 */ } }
+  // 寫之前拿掉（回傳原本的字串）、寫不進去放回去
+  function pendingTake() {
+    var raw = null;
+    try { raw = localStorage.getItem(PENDING_KEY); } catch (e) { return null; }
+    pendingClear();
+    return raw;
+  }
+  function pendingPut(raw) { if (raw !== null && raw !== undefined) { try { localStorage.setItem(PENDING_KEY, raw); } catch (e) { /* 放不回去：舊網址那邊還有，下次從舊網址過來會再帶 */ } } }
+  // 回答過的那幾份（2026-12-12 第四輪複審）：banqi.importSeen＝最近 SEEN_MAX 份的指紋（stats.js 的 devFingerprint；字串的陣列，最新的在最後）。
+  // 記的時候：搬進來、合併、覆蓋寫好了（手動匯入也記），搬家網址帶來的按了「不要」、或已經都有了。查的時候：只有搬家網址帶來的（devOffer）——
+  // 舊網址每次打開都帶同一份，同一份不再問（之後刪掉的帳號不會被同一份帶回來）。不在 DEV_KEYS、不匯出；記不了（儲存空間滿了）＝下次照樣問
+  var SEEN_KEY = 'banqi.importSeen', SEEN_MAX = 5;
+  function seenList() {
+    try { var a = JSON.parse(localStorage.getItem(SEEN_KEY) || '[]'); return Array.isArray(a) ? a.filter(function (x) { return typeof x === 'string'; }) : []; } catch (e) { return []; }
+  }
+  function seenHas(fp) { return !!fp && seenList().indexOf(fp) >= 0; }
+  function seenAdd(fp) {
+    if (!fp) return;
+    var a = seenList().filter(function (x) { return x !== fp; });
+    a.push(fp);
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(a.slice(-SEEN_MAX))); } catch (e) { /* 記不了：下次照樣問 */ }
+  }
+  function devFromHash(p, stored) {
+    return GS.devDecode(p).then(function (d) {
+      if (d.error) { if (stored) pendingClear(); showDialog(devErrText(d), [{ label: t('io.ok'), primary: true, onClick: offerResume }]); return { ok: false, error: d.error }; }
+      if (!stored) pendingSave(p);
+      return devOffer(d.text, offerResume, true);
+    });
+  }
+  // 開頁（或說完「搬好了」）以後：有還沒選的 banqi.pendingImport 就再問一次，沒有就問要不要接著下
+  function devNext() {
+    var p = pendingRead();
+    if (p !== null) return devFromHash(p, true);
+    return offerResume();
+  }
+  // 搬家版：蓋住整頁說「暗棋搬家了」，包好這台裝置的信封（devHashPayload：太長先拿掉棋譜、再長就不帶），清掉這個網域上暗棋的 SW 與快取，
+  // 停一下（MOVED_MS）就轉到新網址（location.replace：這一頁從上一頁的清單裡換掉，新網址按上一頁不會回到這裡又被轉走）。「前往新網址」也用 replace。
+  // 沒有紀錄＝不帶 #import=。有紀錄＝每一次（自動轉、「前往新網址」）都帶著整份紀錄（2026-12-12 複審：原本帶過一次就不再帶，新網址那一次沒選完
+  //   ——重新載入、按「不要」、關掉分頁——紀錄就再也過不去；新網址那邊合併、或都已經有了就不問，帶幾次都不會重複、不會蓋掉）。
+  //   帶著整份紀錄轉走的那一刻記一筆 banqi.movedAt（{ at, games 盤數, last 最後一盤的時間 }；不是使用者的紀錄，不匯出）：只用來決定卡上的字
+  //   （盤數與最後一盤都沒變＝「這台的紀錄 某時 已經帶過去了」），不用來決定帶不帶。
+  // 不自動轉走的時候（2026-12-12 複審）：iPhone／iPad 主畫面的圖示（navigator.standalone：那裡的紀錄跟 Safari 分開，先請他匯出，列步驟、「匯出整台紀錄」放在最上面）、
+  //   紀錄太多帶不過去（請他先匯出）、棋譜拿掉了才帶得過去（說一聲、請他要棋譜就先匯出）、從新網址按上一頁回到這裡（performance 的 navigation type 是 back_forward：
+  //   不然上一頁一按又被轉回去，出不了這個網站）、他在這一頁點了任何地方或按了鍵（字換成「請按下面的「前往新網址」」）
+  var movedUrl = null; // 測試小門：自動轉去的網址
+  var MOVED_MARK = 'banqi.movedAt';
+  function readMovedMark() {
+    try { var o = JSON.parse(localStorage.getItem(MOVED_MARK) || 'null'); return o && typeof o === 'object' && typeof o.at === 'number' ? o : null; } catch (e) { return null; }
+  }
+  function navType() {
+    try { var n = performance.getEntriesByType('navigation')[0]; return n && n.type ? n.type : ''; } catch (e) { return ''; }
+  }
+  function moveAway() {
+    var t0 = Date.now(), link = $('movedLink'), box = $('moved'), stay = false, held = false, full = null, dropped = false, linkUrl = MOVED_TO, ready = false, pending = false;
+    var env = devEnvelope(), has = Object.keys(env.data).length > 0, sum = GS.devSummary(env.data);
+    var mark = has ? readMovedMark() : null, sent = !!mark && mark.games === sum.games && mark.last === sum.last;
+    var standalone = navigator.standalone === true, back = navType() === 'back_forward';
+    function msg(k) { $('movedMsg').textContent = t(k, { url: MOVED_TO, date: mark ? dateTime(mark.at) : '' }); }
+    function hold() { if (stay) return; stay = true; if (held) msg('moved.bodyHeld'); }
+    // 轉走（一律 replace）。帶著整份紀錄（不是拿掉棋譜的那一份）時先記 banqi.movedAt
+    function go(u) {
+      if (full && u === full && !dropped) { try { localStorage.setItem(MOVED_MARK, JSON.stringify({ at: Date.now(), games: sum.games, last: sum.last })); } catch (e) { /* 記不了：下次照樣帶 */ } }
+      location.replace(u);
+    }
+    document.title = t('moved.title');
+    $('movedTitle').textContent = t('moved.title');
+    $('movedHint').textContent = t('moved.hint');
+    $('movedExport').textContent = t('mv.export');
+    $('movedExport').addEventListener('click', function () { hold(); devExport(); });
+    box.addEventListener('pointerdown', hold);
+    box.addEventListener('keydown', hold);
+    link.textContent = t('moved.go');
+    link.href = MOVED_TO;
+    link.addEventListener('click', function (e) { if (e && e.preventDefault) e.preventDefault(); hold(); if (ready) go(linkUrl); else pending = true; }); // 紀錄還在包：包好再走
+    msg(standalone ? 'moved.bodyStandalone' : sent ? 'moved.bodySent' : has ? 'moved.body' : 'moved.bodyEmpty');
+    if (standalone) {
+      stay = true;
+      var ol = $('movedSteps');
+      ol.textContent = '';
+      ['moved.step1', 'moved.step2', 'moved.step3'].forEach(function (k) { var li = document.createElement('li'); li.textContent = t(k, { url: MOVED_TO }); ol.appendChild(li); });
+      ol.hidden = false;
+      var row = $('movedExportRow'), goRow = link.parentNode;
+      if (row && goRow && goRow.parentNode) goRow.parentNode.insertBefore(row, goRow); // 「匯出整台紀錄」放到「前往新網址」上面
+      $('movedExport').className = 'good';
+    }
+    document.querySelector('main').hidden = true;
+    box.hidden = false;
+    (standalone ? $('movedExport') : link).focus();
+    return GS.devHashPayload(env, DEV_HASH_MAX).then(null, function () { return null; }).then(function (p) {
+      full = p ? MOVED_TO + '#import=' + p.payload : null;
+      dropped = !!(p && p.dropped && p.dropped.length);
+      // 自動轉與「前往新網址」：一律帶著帶得過去的那一份（拿掉棋譜的那一份也是）；帶不過去（太長、沒有紀錄）＝不帶
+      movedUrl = full || MOVED_TO;
+      linkUrl = movedUrl;
+      link.href = linkUrl;
+      if (standalone) { /* 不自動轉；步驟上面已經列好 */ }
+      else if (has && !p) { stay = true; msg('moved.bodyBig'); }
+      else if (dropped) { stay = true; msg('moved.bodyDropped'); }
+      else {
+        held = true; // 自動轉的情況：他點了這一頁、或是按上一頁回來的，字換成「請按下面的「前往新網址」」
+        if (back) stay = true;
+        if (stay) msg('moved.bodyHeld');
+      }
+      ready = true;
+      return Promise.race([moveCleanup(), wait(1500)]);
+    }).then(function () { return wait(Math.max(0, MOVED_MS - (Date.now() - t0))); }).then(function () {
+      if (pending) go(linkUrl); // 包好以前就按了「前往新網址」
+      else if (!stay) go(movedUrl);
+      return movedUrl;
+    });
+  }
+  function wait(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+  // 舊網址上暗棋的 service worker 登出、banqi- 開頭的快取刪掉（主畫面上裝著的舊 App 才不會一直拿快取裡的舊版）。
+  // github.io 上還有別的 App（五子棋）：只動範圍在這個資料夾底下的註冊、banqi- 開頭的快取
+  function moveCleanup() {
+    var jobs = [], here = location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, '');
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+        return Promise.all(rs.filter(function (r) { return r.scope.indexOf(here) === 0; }).map(function (r) { return r.unregister(); }));
+      }));
+    }
+    if (window.caches && caches.keys) {
+      jobs.push(caches.keys().then(function (ks) {
+        return Promise.all(ks.filter(function (k) { return k.indexOf('banqi-') === 0; }).map(function (k) { return caches.delete(k); }));
+      }));
+    }
+    return Promise.all(jobs).then(null, function () { return null; });
   }
 
   // ------------------------------------------------------------ 接著下（第二步 b-2；照五子棋的 gomoku.resume.v1）
@@ -1661,7 +2102,7 @@
   }
   // claim＝接著下的那一刻：把存檔認領成這個視窗的（不看存檔原本是哪個視窗的）
   function saveResume(release, claim) {
-    if (!G.live || !G.state || G.over) return;
+    if (FROZEN || !G.live || !G.state || G.over) return; // FROZEN：搬家的匯入寫好、等重新載入（pagehide 不能把這一頁的盤寫回去）
     if (!G.state.history.length && !G.state.chain) { clearResume(G.gameTs); return; } // 還沒走第一步：沒東西好接
     var cur = readResumeRaw();
     if (!claim && cur && cur.ts === G.gameTs && cur.tab !== TAB_ID) { stopHere('resume.taken'); return; }
@@ -1676,14 +2117,26 @@
     var o = readResumeRaw();
     if (!o) return null;
     // 之後的版本存的、這一版不認得的等級（例如 8）：不問接著下，也不刪（換回新版還接得下去）
-    if (o.bot !== null && o.bot !== undefined && GS.validLevel(o.level) && levelPosOf(o.level) === null) return null;
-    var ok = o.v === 1 && typeof o.ts === 'number' && typeof o.x === 'string' && GS.profile(o.pid) && (o.me === 0 || o.me === 1) &&
+    if (resumeLater(o)) return null;
+    var st = resumeState(o, GS.profile);
+    if (!st) { clearResume(); return null; }
+    if (o.tab !== TAB_ID && o.beat && Date.now() - o.beat < STALE_MS) return { busy: true };
+    return { o: o, state: st };
+  }
+  function resumeLater(o) {
+    return o.bot !== null && o.bot !== undefined && GS.validLevel(o.level) && levelPosOf(o.level) === null;
+  }
+  // 存檔接得下去嗎（readResume 與搬家的匯入檢查共用）：重下好的引擎狀態；版本不對、帳號不在（hasProfile）、等級不對、棋譜重下不起來、已經分出勝負＝null
+  function resumeState(o, hasProfile) {
+    var ok = o.v === 1 && typeof o.ts === 'number' && typeof o.x === 'string' && hasProfile(o.pid) && (o.me === 0 || o.me === 1) &&
       (o.bot === null || o.bot === 1 - o.me) && (o.bot === null || levelPosOf(o.level) !== null) && o.setup && typeof o.setup === 'object'; // 等級照 ai.js 的 LEVELS（加一級不用改這裡）
     var st = null;
     if (ok) { try { st = E.decodeRecord(unob(o.x)); } catch (e) { st = null; } }
-    if (!st || st.result) { clearResume(); return null; }
-    if (o.tab !== TAB_ID && o.beat && Date.now() - o.beat < STALE_MS) return { busy: true };
-    return { o: o, state: st };
+    return st && !st.result ? st : null;
+  }
+  // 搬家的匯入檢查：readResumeRaw 收的樣子（物件），而且 readResume 不會把它當壞掉丟掉（之後的版本的等級：留著；接得下去：收）
+  function resumeOk(o, info) {
+    return !!o && typeof o === 'object' && !Array.isArray(o) && (resumeLater(o) || !!resumeState(o, info.hasProfile));
   }
   function offerResume() {
     var r = readResume();
@@ -1807,7 +2260,7 @@
   }
   function renderAbout() {
     $('aboutVersion').textContent = t('settings.version', { v: window.BANQI_VERSION || '' });
-    $('aboutBackup').textContent = t('about.backup', { records: t('start.records'), 'export': t('io.export') });
+    $('aboutBackup').textContent = t('about.backup', { records: t('start.records'), 'export': t('io.export'), settings: t('settings.title'), devExport: t('mv.export') });
     var ol = $('aboutLevels');
     ol.textContent = '';
     AIX.LEVELS.forEach(function (l) {
@@ -2691,6 +3144,7 @@
   }
 
   function init() {
+    if (MOVED_TO) { moveAway(); return; } // 搬家版：不建帳號、不開棋盤，直接帶著紀錄轉到新網址
     G.set = readSettings();
     SND.setEnabled(G.set.sound === 'on');
     MUS.setStyle(G.set.musicStyle);
@@ -2776,6 +3230,12 @@
     $('exportBtn').addEventListener('click', exportBackup);
     $('importBtn').addEventListener('click', function () { $('importFile').value = ''; $('importFile').click(); });
     $('importFile').addEventListener('change', function () { var f = this.files && this.files[0]; if (f) importFile(f); });
+    // 搬家（設定頁「紀錄搬家」）
+    $('mvExport').addEventListener('click', devExport);
+    $('mvCopy').addEventListener('click', devCopy);
+    $('mvImport').addEventListener('click', function () { $('mvFile').value = ''; $('mvFile').click(); });
+    $('mvFile').addEventListener('change', function () { var f = this.files && this.files[0]; if (f) devImportFile(f); });
+    $('mvPasteGo').addEventListener('click', devPaste);
     $('profAdd').addEventListener('click', function () { openProfForm(''); });
     $('profCancel').addEventListener('click', function () { closeProfForm(); $('profAdd').focus(); });
     $('profForm').addEventListener('submit', function (e) {
@@ -2788,7 +3248,10 @@
       $('profAdd').focus();
     });
     renderProfileBtn();
-    offerResume(); // 上一盤還沒下完：問要不要接著下
+    var done = takeDevDone(); // 剛匯入整台紀錄、重新載入回來：說一聲（＋加到主畫面的說明），按好再問接著下
+    if (HASH_IMPORT !== null) devFromHash(HASH_IMPORT); // 搬家網址帶來的紀錄：先問要不要搬進來／合併（不要＝接著問要不要接著下）
+    else if (done) devWelcome(done);
+    else devNext(); // 上次帶來還沒選的紀錄（banqi.pendingImport）：再問一次；沒有就問上一盤要不要接著下
   }
 
   init();
@@ -2816,6 +3279,10 @@
       renderAbout: renderAbout, seenVersion: seenVersion, versionLog: function () { return versionLog.slice(); },
       // 匯出／匯入：最後一次匯出的 { name, text }、匯入一段文字（跟選檔案一樣跑完、出那一句）
       lastExport: function () { return lastExport; }, exportBackup: exportBackup, importText: function (text) { return importDone(GS.importText(text)); }, importMsg: importMsg,
+      // 搬家：信封、匯出／複製（最後一次的 { name, text }）、匯入一段文字（設定頁的匯入）、網址的 #import=、搬家版要轉去的網址
+      dev: { envelope: devEnvelope, exportFile: devExport, copy: devCopy, last: function () { return lastDev; }, importText: devImportText, fromHash: devFromHash,
+        summaryText: devSummaryText, movedUrl: function () { return movedUrl; }, hashImport: function () { return HASH_IMPORT; }, MOVED_TO: MOVED_TO,
+        frozen: function () { return FROZEN; }, lastRestore: function () { return lastRestore; }, a2hsText: a2hsText },
       // 神將（第 7 級）：開場字卡的狀態、書法字寫到哪一幀、跳過
       sjInk: sjInk, finishCard: function () { finishCard('timer'); }, CARD_MS: CARD_MS, endGame: endGame, // endGame：測試假裝電腦認輸（打贏神將的結算卡）
       cardState: function () { var c = $('sjCard'); return { card: !!G.card, hidden: c.hidden, run: c.classList.contains('run'), en: c.classList.contains('en'), n: G.cardN || 0,

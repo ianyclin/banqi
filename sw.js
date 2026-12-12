@@ -1,5 +1,5 @@
 /*
- * 暗棋 service worker。發布版才註冊：index.html 最後那一個 <script>：if (BANQI_RELEASE === true && 'serviceWorker' in navigator) register('sw.js')
+ * 暗棋 service worker。發布版才註冊：index.html 最後那一個 <script>：if (BANQI_RELEASE === true && !BANQI_MOVED_TO && 'serviceWorker' in navigator) register('sw.js')
  * （來源的 BANQI_RELEASE 是 false，開發時不裝；tools/release.py 在 dist/ 的副本改成 true）。
  *
  * 做法：完全離線。安裝時把整個 app（下面的 SHELL，＝ tools/release.py 的白名單去掉 sw.js 自己）抓進一個帶版本號的快取，
@@ -18,7 +18,7 @@
  * （有 MessageChannel 的 port 就回 port，沒有就回給發訊息的那個頁面）。
  */
 /* eslint-env serviceworker */
-var BANQI_VERSION = 'v0.2.6';
+var BANQI_VERSION = 'v0.2.7';
 var CACHE_PREFIX = 'banqi-';
 var CACHE = CACHE_PREFIX + BANQI_VERSION;
 // 背景音樂（music.js；作者 2026-10-26）：snd/ 底下的曲子一首 1–2 MB，不放進 SHELL（安裝時不下載）。
@@ -27,6 +27,11 @@ var CACHE = CACHE_PREFIX + BANQI_VERSION;
 // 只存完整的 200（Range 請求的 206 Cache API 存不了）：<audio> 的 Range 請求由下面的 music() 先抓整個檔存起來、再從快取切一段回 206
 var MUSIC_CACHE = 'banqi-music';
 var MUSIC_DIR = 'snd/';
+// 搬家版（2026-12-12；只給 github.io 上的最後一版）：tools/release.py --moved-to 新網址 在 dist/ 的副本把這一行（與 index.html 的同一行）改成新網址。
+// 不是 null 時這個 SW 不快取、不攔請求（只有沒網路時進頁面給一張說明），只做一件事：裝好就接手（skipWaiting、clients.claim），確定連得上網路以後刪掉這個網域上暗棋的快取（banqi- 開頭，含 banqi-music；
+// 五子棋的不碰），把自己登出（unregister），再叫開著的暗棋頁面重新載入一次——拿到網路上的搬家版 index.html，它會帶著紀錄轉到新網址。
+// 主畫面上裝著的舊 App 原本一直拿快取裡的舊版（cache-first），這樣下一次打開就會搬過去，不會卡在舊版。來源與一般發布一律是 null
+var BANQI_MOVED_TO = null;
 
 // 要離線的檔（相對 sw.js 所在的資料夾）。和 tools/release.py 的白名單一致（release.py 會核對，不一致就是硬錯）。
 var SHELL = [
@@ -63,6 +68,7 @@ var SHELL = [
 ];
 
 self.addEventListener('install', function (e) {
+  if (BANQI_MOVED_TO) { e.waitUntil(self.skipWaiting()); return; } // 搬家版：什麼都不快取
   e.waitUntil(caches.open(CACHE).then(function (c) {
     // cache: 'reload'：跳過 HTTP 快取（GitHub Pages 給 max-age=600），一定抓到這一版的檔
     return c.addAll(SHELL.map(function (u) { return new Request(u, { cache: 'reload' }); }));
@@ -70,14 +76,48 @@ self.addEventListener('install', function (e) {
 });
 
 self.addEventListener('activate', function (e) {
+  if (BANQI_MOVED_TO) { e.waitUntil(moveOut()); return; }
   e.waitUntil(caches.keys().then(function (keys) {
     return Promise.all(keys.filter(function (k) { return k.indexOf(CACHE_PREFIX) === 0 && k !== CACHE && k !== MUSIC_CACHE; })
       .map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 
+// 搬家版的 activate：先確定連得上網路（用 cache: 'reload' 抓一次 ?moved= 的網址：不看 HTTP 快取、一定問到伺服器，順便讓 HTTP 快取換成搬家版的 index.html）→
+// 刪 banqi- 開頭的快取 → 接手開著的頁面（navigate 只能叫自己管的頁面）→ 登出 → 叫那些頁面重新載入（登出以後的載入不經過 SW，拿網路上的）。
+// 連不上（2026-12-12 複審）：快取不刪、不登出（這個 SW 留著接手），只接手開著的頁面；之後沒網路時進頁面給「需要網路才能搬家」那一頁（下面的 fetch），
+// 有網路時進頁面拿網路上的搬家版 index.html，由那一頁（app.js 的 moveCleanup）登出、刪快取。紀錄在 localStorage，一直都在
+// 重新載入的網址加 ?moved=<時間>：GitHub Pages 的 index.html 有 max-age=600，不加的話可能拿到 HTTP 快取裡的舊版（又註冊一次 SW、又被叫重新載入）
+function movedUrl(u) { var b = String(u).split('#')[0]; return b + (b.indexOf('?') < 0 ? '?' : '&') + 'moved=' + Date.now(); }
+function moveOut() {
+  return fetch(movedUrl(self.registration.scope), { cache: 'reload', credentials: 'same-origin' }).then(function (r) { return !!r && r.ok === true; }, function () { return false; })
+    .then(function (online) {
+      if (!online) return self.clients.claim();
+      return caches.keys().then(function (keys) {
+        return Promise.all(keys.filter(function (k) { return k.indexOf(CACHE_PREFIX) === 0; }).map(function (k) { return caches.delete(k); }));
+      }).then(function () { return self.clients.claim(); })
+        .then(function () { return self.registration.unregister(); })
+        .then(function () { return self.clients.matchAll({ type: 'window' }); })
+        .then(function (list) {
+          return Promise.all(list.map(function (c) { return c.navigate ? c.navigate(movedUrl(c.url)).then(null, function () { return null; }) : null; }));
+        });
+    });
+}
+// 搬家版、沒網路時進頁面：一張說明（中英），紀錄還在、連上網路再打開就會搬過去
+var OFFLINE_HTML = '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+  '<title>暗棋搬家了</title><style>body{font:18px/1.6 system-ui,sans-serif;margin:0;padding:24px;background:#f4eee2;color:#2b2118;text-align:center}' +
+  'main{max-width:420px;margin:10vh auto}button{font:inherit;min-height:48px;padding:8px 24px;border-radius:12px;border:0;background:#7a3b1e;color:#fff}</style></head>' +
+  '<body><main><h1>暗棋搬家了</h1><p>搬到新網址需要網路。請連上網路以後，再打開一次暗棋。你的紀錄還在這台裝置上，不會不見。</p>' +
+  '<p lang="en">Banqi has moved. Moving needs an internet connection: connect, then open Banqi again. Your records are still on this device.</p>' +
+  '<p><button type="button" onclick="location.reload()">再試一次 Try again</button></p></main></body></html>';
+function offlinePage() { return new Response(OFFLINE_HTML, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }); }
+
 self.addEventListener('fetch', function (e) {
   var req = e.request;
+  if (BANQI_MOVED_TO) { // 搬家版：一律走網路；進頁面時連不上＝「需要網路才能搬家」那一頁
+    if (req.mode === 'navigate') e.respondWith(fetch(req).then(null, offlinePage));
+    return;
+  }
   if (req.method !== 'GET') return;
   if (req.url.indexOf(self.registration.scope) !== 0) return; // 範圍外（別的網域、同網域的別的 app）不管
   var nav = req.mode === 'navigate';
