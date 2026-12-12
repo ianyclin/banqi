@@ -1264,6 +1264,7 @@
     $('game').hidden = name !== 'game';
     $('settings').hidden = name !== 'settings';
     $('about').hidden = name !== 'about';
+    $('teach').hidden = name !== 'teach'; // 教學頁（teach.js）
     $('records').hidden = name !== 'records';
     $('profiles').hidden = name !== 'profiles';
     $('replay').hidden = name !== 'replay'; // 棋局回放（replay.js）
@@ -1831,6 +1832,173 @@
   function closeAbout() {
     showPage('settings');
     $('aboutBtn').focus();
+  }
+
+  // ------------------------------------------------------------ 教學頁（2026-12-11；teach.js）：設定頁「教學」進來。目錄與一章同一頁換著顯示；
+  // 返回：看一章時回目錄（焦點回到那一章的鈕）、看目錄時回設定頁。內容只有中文（英文介面多一行 teach.zhOnly）。
+  // 示意圖照對局頁棋盤的樣子（.board-wrap、.board、.cell、.disc），格子小一點、不能點；兩套主題的樣子直接沿用
+  var TEACH = window.BanqiTeach || null;
+  var TEACH_CELL = 40;
+  // cp 炮位：借對局頁連吃玩法「攻擊暗子」的紅虛線圈（t-atk）；sc 炮台：借對局頁的點點圈（screen）
+  var TEACH_MARK_CLS = { q: 'tq', f: 'tf', mv: 't-move', last: 'last', cp: 't-atk', sc: 'screen' };
+  function teachDiagram(d) {
+    var fig = document.createElement('figure');
+    fig.className = 'tfig';
+    var wrap = document.createElement('div');
+    wrap.className = 'board-wrap';
+    var board = document.createElement('div');
+    board.className = 'board tboard';
+    board.setAttribute('aria-hidden', 'true'); // 圖說（figcaption）已經用字講了圖在畫什麼
+    var top = d.rows[0], bot = d.rows[1];
+    board.style.setProperty('--cell', TEACH_CELL + 'px');
+    board.style.setProperty('--cols', String(E.COLS));
+    board.style.setProperty('--rows', String(top - bot + 1));
+    var html = '';
+    for (var r = top; r >= bot; r--) {
+      for (var c = 0; c < E.COLS; c++) {
+        var name = 'abcd'.charAt(c) + r, v = d.cells[name], cls = ['cell'];
+        if (v === '.') cls.push('empty');
+        else if (v) cls.push(E.colorOf(v));
+        if (c === E.COLS - 1) cls.push('edge-r');
+        if (r === bot) cls.push('edge-b');
+        if (d.marks && d.marks[name]) cls.push(TEACH_MARK_CLS[d.marks[name]]);
+        var up = v && v !== '.';
+        html += '<span class="' + cls.join(' ') + '"><span class="pc"><span class="disc' + (up ? ' up' : '') + '"><span class="back"></span><span class="face"><span class="ch">' +
+          (up ? E.NAMES[v] : '') + '</span></span></span></span>' + MARKS + '</span>';
+      }
+    }
+    board.innerHTML = html;
+    wrap.appendChild(board);
+    fig.appendChild(wrap);
+    var cap = document.createElement('figcaption');
+    cap.textContent = TEACH.plain(d.caption);
+    fig.appendChild(cap);
+    return fig;
+  }
+  function renderTeachToc() {
+    var box = $('teachToc');
+    box.textContent = '';
+    var card = document.createElement('div');
+    card.className = 'card';
+    var h = document.createElement('h2');
+    h.textContent = t('teach.toc');
+    card.appendChild(h);
+    var intro = document.createElement('p');
+    intro.className = 'note teach-intro';
+    intro.textContent = t('teach.intro');
+    card.appendChild(intro);
+    var ol = document.createElement('ol');
+    ol.className = 'teach-toc';
+    (TEACH ? TEACH.CHAPTERS : []).forEach(function (ch) {
+      var li = document.createElement('li');
+      if (ch.ready && TEACH.LESSONS[ch.id]) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'teach-ch';
+        b.id = 'teachCh-' + ch.id;
+        b.textContent = t('teach.ch.' + ch.id);
+        b.addEventListener('click', function () { openTeachChapter(ch.id); });
+        li.appendChild(b);
+      } else {
+        li.className = 'soon';
+        var s = document.createElement('span');
+        s.textContent = t('teach.ch.' + ch.id);
+        var tag = document.createElement('small');
+        tag.textContent = t('teach.soon');
+        li.appendChild(s);
+        li.appendChild(tag);
+      }
+      ol.appendChild(li);
+    });
+    card.appendChild(ol);
+    box.appendChild(card);
+  }
+  function renderTeachChapter(id) {
+    var L = TEACH.LESSONS[id], body = $('teachBody');
+    body.textContent = '';
+    var h = document.createElement('h2');
+    h.className = 'teach-h';
+    h.textContent = I18N.DICT['zh-TW']['teach.ch.' + id]; // 內容只有中文：章名也用中文
+    body.appendChild(h);
+    L.blocks.forEach(function (b) {
+      var el;
+      if (b.h) { el = document.createElement('h3'); el.textContent = TEACH.plain(b.h); }
+      else if (b.p) { el = document.createElement('p'); el.textContent = TEACH.plain(b.p); }
+      else if (b.note) { el = document.createElement('p'); el.className = 'note'; el.textContent = TEACH.plain(b.note); }
+      else if (b.ul) {
+        el = document.createElement('ul');
+        b.ul.forEach(function (x) { var li = document.createElement('li'); li.textContent = TEACH.plain(x); el.appendChild(li); });
+      } else if (b.fig) el = teachDiagram(TEACH.DIAGRAMS[b.fig]);
+      else if (b.table) {
+        el = document.createElement('table');
+        el.className = 'teach-table';
+        var tr = document.createElement('tr');
+        // 表頭也不拆字（320 寬時「你的」不會拆成兩行）
+        b.table.head.forEach(function (x) { var th = document.createElement('th'), sp = document.createElement('span'); th.scope = 'col'; sp.className = 'nw'; sp.textContent = TEACH.plain(x); th.appendChild(sp); tr.appendChild(th); });
+        el.appendChild(tr);
+        b.table.rows.forEach(function (row) {
+          var r = document.createElement('tr');
+          row.forEach(function (x, i) {
+            var c = document.createElement(i === 0 ? 'th' : 'td');
+            if (i === 0) c.scope = 'row';
+            // 「3/31，約 10%」：放得下一行；窄的畫面（320 寬）只在「，」後面換行，數字不會拆開
+            TEACH.plain(x).split('，').forEach(function (part, k, all) {
+              var sp = document.createElement('span');
+              sp.className = 'nw';
+              sp.textContent = part + (k < all.length - 1 ? '，' : '');
+              c.appendChild(sp);
+            });
+            r.appendChild(c);
+          });
+          el.appendChild(r);
+        });
+      }
+      if (el) body.appendChild(el);
+    });
+    if (L.credits && L.credits.length) {
+      var cr = document.createElement('section');
+      cr.className = 'teach-credits';
+      var ch = document.createElement('h3');
+      ch.textContent = t('teach.creditsTitle');
+      var note = document.createElement('p');
+      note.className = 'note';
+      note.textContent = t('teach.creditsNote');
+      var ul = document.createElement('ul');
+      L.credits.forEach(function (x) { var li = document.createElement('li'); li.textContent = x; ul.appendChild(li); });
+      cr.appendChild(ch); cr.appendChild(note); cr.appendChild(ul);
+      // 標題與說明跟著介面語言（英文介面時不是中文），名單本身是中文
+      if (I18N.getLang() === 'en') { ch.lang = 'en'; note.lang = 'en'; }
+      body.appendChild(cr);
+    }
+  }
+  function showTeachView(chapterId) {
+    G.teachCh = chapterId || null;
+    $('teachLang').hidden = I18N.getLang() !== 'en';
+    $('teachToc').hidden = !!chapterId;
+    $('teachBody').hidden = !chapterId;
+    window.scrollTo(0, 0);
+  }
+  function openTeach() {
+    renderTeachToc();
+    showPage('teach');
+    showTeachView(null);
+    $('teachBack').focus({ preventScroll: true });
+  }
+  function openTeachChapter(id) {
+    renderTeachChapter(id);
+    showTeachView(id);
+    $('teachBack').focus({ preventScroll: true });
+  }
+  function closeTeach() {
+    if (G.teachCh) {
+      var was = G.teachCh;
+      showTeachView(null);
+      var b = $('teachCh-' + was);
+      if (b) b.focus({ preventScroll: true });
+      return;
+    }
+    showPage('settings');
+    $('teachBtn').focus();
   }
 
   // ------------------------------------------------------------ 有新版本（照五子棋的 updateBox）：別的地方回報的版本號和這一頁的 BANQI_VERSION 不一樣時，頁首出一條膠囊，點了重新整理（不自動重整，對局才不會不見）。
@@ -2557,6 +2725,8 @@
     $('setBack').addEventListener('click', closeSettings);
     $('aboutBtn').addEventListener('click', openAbout);
     $('aboutBack').addEventListener('click', closeAbout);
+    $('teachBtn').addEventListener('click', openTeach);
+    $('teachBack').addEventListener('click', closeTeach);
     $('updatePill').addEventListener('click', function () { location.reload(); });
     watchSW();
     $('goBtn').addEventListener('click', function () { readSetup(); startGame(G.setup); });

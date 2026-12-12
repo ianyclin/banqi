@@ -728,7 +728,8 @@ button.danger:disabled { opacity: .45; }
 .ver-line { text-align: center; margin: 4px 0 8px; font-variant-numeric: tabular-nums; }
 /* 設定頁開著時，對局的結果卡與提示先收起來（回到對局頁又會出現） */
 body[data-page="settings"] .end-overlay, body[data-page="settings"] .toast,
-body[data-page="about"] .end-overlay, body[data-page="about"] .toast { display: none !important; }
+body[data-page="about"] .end-overlay, body[data-page="about"] .toast,
+body[data-page="teach"] .end-overlay, body[data-page="teach"] .toast { display: none !important; }
 
 /* 關於頁（照五子棋的關於頁）：整頁的字至少 14px（--fs-small 在這一頁換成 14px：說明小字、授權卡、返回鈕都跟著變）；點的地方至少 44px 高 */
 .about-entry { text-align: center; margin: 16px 0 4px; }
@@ -747,6 +748,43 @@ body[data-page="about"] .end-overlay, body[data-page="about"] .toast { display: 
 .gloss dt:first-child { margin-top: 0; }
 .gloss dd { margin: 2px 0 0; color: var(--ink-2); }
 #about .lic-list a { display: inline-flex; align-items: center; min-height: 44px; }
+
+/* 教學頁（2026-12-11；teach.js、app.js 的 renderTeach*）：入口在設定頁「關於」上面。內文字大一點、行距寬一點（主要讀者是長輩）；點的地方至少 44px 高。
+   示意圖沿用對局頁棋盤的 class（.board-wrap、.board、.cell、.disc，兩套主題各自的樣子），--cell 由 app.js 寫在 .tboard 上；
+   標記：.tq 虛線圈（旁邊的暗子）、.tf 實線圈（文中說的這顆子），小點（.t-move）、四個角（.last）、炮位的紅虛線圈（.t-atk）、炮台的點點圈（.screen）用對局頁的 */
+.about-entry + .about-entry { margin-top: 4px; }
+#teach { --fs-small: .875rem; overflow-wrap: anywhere; }
+.teach-lang { margin: 0 4px 10px; }
+#teach .card h2 { font-size: 1.0625rem; }
+.teach-intro { margin: 0 0 8px; }
+.teach-toc { margin: 0; padding-left: 1.6em; line-height: 1.5; }
+.teach-toc li { min-height: 44px; }
+.teach-toc li.soon { padding: 11px 0; color: var(--ink-2); }
+.teach-toc li.soon small { margin-left: 8px; font-size: .75rem; font-weight: 600; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+button.teach-ch { display: block; width: 100%; min-height: 44px; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; text-align: left;
+  color: var(--accent); font-size: var(--fs-body); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.teach-body { font-size: 1.0625rem; line-height: 1.75; padding: 0 4px; }
+.teach-body h2 { font-size: 1.25rem; margin: 0 0 12px; }
+.teach-body h3 { font-size: 1.0625rem; margin: 24px 0 8px; color: var(--accent); }
+.teach-body p, .teach-body ul { margin: 0 0 12px; }
+.teach-body ul { padding-left: 1.4em; }
+.teach-body .note { font-size: .9375rem; line-height: 1.6; }
+.tfig { margin: 8px 0 16px; display: flex; flex-direction: column; align-items: center; }
+.tfig figcaption { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--ink-2); text-align: center; text-wrap: balance; } /* 兩行時兩行差不多長，不會只剩一兩個字掉到下一行 */
+.tboard .cell.tq .pc::before, .tboard .cell.tf .pc::before { content: ""; position: absolute; border-radius: 50%; z-index: 1; pointer-events: none; }
+/* 圈的顏色用對局頁「走到空格的點」那個色（--move），兩側墊一圈吃子圈底下那層淡色（--cap-u），木背與漆背上都看得清楚 */
+.tboard .cell.tq .pc::before { inset: -3px; border: 2.5px dashed var(--move); box-shadow: 0 0 0 1.5px var(--cap-u), inset 0 0 0 1.5px var(--cap-u); }
+.tboard .cell.tf .pc::before { inset: -4px; border: 3px solid var(--move); box-shadow: 0 0 0 1.5px var(--cap-u), inset 0 0 0 1.5px var(--cap-u); }
+.teach-table { width: 100%; border-collapse: collapse; margin: 0 0 12px; background: var(--surface); border: 1px solid var(--line); font-size: .9375rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.teach-table th, .teach-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--line); }
+.teach-table .nw { white-space: nowrap; }
+@media (max-width: 359px) { .teach-table th, .teach-table td { padding: 5px 5px; } }
+.teach-table tr:first-child th { font-size: .8125rem; color: var(--ink-2); background: var(--tint); }
+.teach-table th[scope="row"] { font-family: var(--font-piece); font-weight: var(--piece-wt); font-size: 1.125rem; color: var(--red); white-space: nowrap; }
+.teach-table tr:last-child > * { border-bottom: 0; }
+.teach-credits { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--line); }
+.teach-credits h3 { margin-top: 0; }
+.teach-credits ul { font-size: .9375rem; }
 
 /* 有新版本（照五子棋的 .update-box）：main 最上面、置中的一顆膠囊；樣子就是全站的次要鈕（button.secondary：--surface 底、--btn-line 框，不加陰影、點的範圍 44），字放大到 14px。
    跟著版面走、不用 fixed：fixed 在上方會蓋到頁首的帳號／紀錄／返回／認輸／齒輪，在下方會蓋到開始、認輸和捲上來的選項（2026-10-27 逐頁量過，b01 的 AB-HIT）。

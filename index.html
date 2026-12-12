@@ -29,7 +29,7 @@
 <!-- 預設的棋子字型（霞鶩文楷子集，內部名稱 Banqi Kai TC，只有 14 個字、約 4.7 KB）先載，棋子不會先用系統字畫一次再換 -->
 <link rel="preload" href="fonts/lxgw-wenkai-tc.woff2" as="font" type="font/woff2" crossorigin>
 <!-- 版本號與載入網址（tools/README-release.md 第 7 節第一組）：manifest、style.css、script 都帶 ?v=版本號，改版時瀏覽器一定重抓 -->
-<script>var BANQI_VERSION = 'v0.2.5'; // 版本號：發布時 tools/release.py 在 dist/ 的副本裡改
+<script>var BANQI_VERSION = 'v0.2.6'; // 版本號：發布時 tools/release.py 在 dist/ 的副本裡改
 function vurl(p) { return p + '?v=' + encodeURIComponent(BANQI_VERSION); }
 document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '">\n<link rel="stylesheet" href="' + vurl('style.css') + '">');</script>
 </head>
@@ -388,6 +388,8 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
         </div>
       </div>
     </section>
+    <!-- 教學（2026-12-11；teach.js）：入口照「關於」的樣子，放在它上面 -->
+    <p class="about-entry"><button type="button" id="teachBtn" class="secondary" data-i18n="teach.title"></button></p>
     <!-- 關於（照五子棋的關於頁）：原來在這裡的授權卡搬到關於頁（#about）裡 -->
     <p class="about-entry"><button type="button" id="aboutBtn" class="secondary" data-i18n="about.title"></button></p>
     <!-- 版本（作者 2026-10-25）：「暗棋 v0.1.1」，數字來自上面的 BANQI_VERSION（app.js 的 applyLang 填） -->
@@ -495,6 +497,20 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
       <p class="note" data-i18n="lic.folder"></p>
     </details>
   </section>
+
+  <!-- 教學頁（2026-12-11；設定頁的「教學」進來）：目錄（#teachToc）與一章的內容（#teachBody）同一頁換著顯示。
+       返回：看一章時回目錄、看目錄時回設定頁。章節、內容、示意圖都在 teach.js（數字由 tools/teach-check.js 用引擎核對），畫法在 app.js 的 renderTeach* -->
+  <section id="teach" class="page" hidden>
+    <div class="topbar">
+      <button type="button" id="teachBack" class="link back" data-i18n="settings.back"></button>
+      <h1 class="set-title" data-i18n="teach.title"></h1>
+      <span class="topbar-spacer" aria-hidden="true"></span>
+    </div>
+    <!-- 英文介面才出現：內容目前只有中文 -->
+    <p class="note teach-lang" id="teachLang" lang="en" data-i18n="teach.zhOnly" hidden></p>
+    <div id="teachToc"></div>
+    <article id="teachBody" class="teach-body" lang="zh-Hant" hidden></article>
+  </section>
 </main>
 
 <!-- 結束：結果卡；「看整盤排列」以後縮成底下一條，棋盤上看得到攤開的暗子 -->
@@ -534,7 +550,7 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
 
 <!-- 狀態列那一塊（作者 2026-10-26）：style.css 的 body::before，一條安全區高、頁面底色、不透明的帶子（原來這裡的淡出遮罩拿掉了） -->
 <!-- 程式（照這個順序；都帶版本號）。ai.js：電腦對手平常在 Worker（ai-worker.js）裡算，這裡也載一份，Worker 開不了時在主執行緒算 -->
-<script>['engine.js', 'ai.js', 'rating.js', 'stats.js', 'i18n.js', 'replay.js', 'sound.js', 'music.js', 'app.js'].forEach(function (f) { document.write('<script src="' + vurl(f) + '"><\/script>'); });</script>
+<script>['engine.js', 'ai.js', 'rating.js', 'stats.js', 'i18n.js', 'replay.js', 'sound.js', 'music.js', 'teach.js', 'app.js'].forEach(function (f) { document.write('<script src="' + vurl(f) + '"><\/script>'); });</script>
 <!-- 離線（sw.js）：只在發布版註冊（tools/README-release.md 第 7 節第二組） -->
 <script>if (BANQI_RELEASE === true && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
 </body>
