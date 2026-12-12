@@ -391,7 +391,8 @@
   function init(c) {
     ctx = c;
     buildBoard();
-    $('rpBack').addEventListener('click', back);
+    // 返回：app.js 給了 navBack（上一頁，作者 2026-12-12）就走它（叫 back、再讓 history 退一筆，跟手機的返回鍵同步）；沒給就直接 back
+    $('rpBack').addEventListener('click', function () { if (ctx.navBack) ctx.navBack(back); else back(); });
     $('rpFirst').addEventListener('click', function () { go(0, true); });
     $('rpPrev').addEventListener('click', function () { go(V.k - 1, true); });
     $('rpNext').addEventListener('click', function () { go(V.k + 1, true); });
@@ -420,6 +421,7 @@
   API.init = init;
   API.open = open;
   API.stop = stopPlay;
+  API.back = back; // app.js 的上一頁（回放那一筆被關掉時）
   API.render = function () { if (V.rp) { render(false); if (shown()) layout(); } };
   API.layout = layout;
   API.go = function (k) { go(k, true); };

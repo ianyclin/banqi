@@ -82,7 +82,7 @@
 
   // 時間（毫秒）。測試可以用 __banqiApp.setSpeed(0.05) 調快。
   // later 只用在攻擊暗子時翻開的子停在原地多久、分出勝負後多久出結果卡：都乘設定的動畫速度（「無」也留 1/4，翻出來的子還看得到）
-  var MS = { bot: 600, attack: 450, toast: 1800, end: 700, resign: 3000 };
+  var MS = { bot: 600, attack: 450, toast: 1800, end: 700, resignGuard: 400 };
   var speed = 1;
   function later(ms, fn) {
     var gen = G.gen;
@@ -97,10 +97,12 @@
   // 所以從來沒點過的人換預設以後也跟著變成關；點過「開」的人照舊是開
   // music＝背景音樂（'on'／'off'，預設開；music.js，曲目是空的時候開著也不出聲）
   // musicStyle＝音樂風格（作者 2026-10-27：'chinese' 中國風（預設）／'acoustic' 木吉他／'all' 全部；music.js 的 setStyle，只在這個風格的曲子裡輪流放）
-  var DEFAULTS = { theme: 'wood', scheme: 'auto', font: 'kai', colDefault: 'cap', drawPlies: 60, noChase: 'off', anim: 'mid', level: 3, sound: 'on', danger: 'off', music: 'on', musicStyle: 'chinese' };
+  // readSize＝閱讀頁（規則、技巧、教學、關於）的字體大小（作者 2026-12-12）：'std' 標準（＝原來的大小）／'big' 大／'huge' 特大；
+  // 放在 <html data-read>，style.css 的 --rk 只用在閱讀頁的字上（對局頁、開始頁不跟著變）
+  var DEFAULTS = { theme: 'wood', scheme: 'auto', font: 'kai', colDefault: 'cap', drawPlies: 60, noChase: 'off', anim: 'mid', level: 3, sound: 'on', danger: 'off', music: 'on', musicStyle: 'chinese', readSize: 'std' };
   // level 的選項照 ai.js 的 LEVELS（開始頁的等級滑桿也是；加一級時這裡不用改）
   var CHOICES = { theme: ['wood', 'lacquer'], scheme: ['auto', 'light', 'dark'], colDefault: ['cap', 'hid'], drawPlies: [30, 40, 50, 60], noChase: ['off', 'on'], anim: ['slow', 'mid', 'fast', 'none'], sound: ['on', 'off'], danger: ['on', 'off'], music: ['on', 'off'],
-    musicStyle: ['chinese', 'acoustic', 'all'], level: AIX.LEVELS.map(function (l) { return l.id; }) };
+    musicStyle: ['chinese', 'acoustic', 'all'], readSize: ['std', 'big', 'huge'], level: AIX.LEVELS.map(function (l) { return l.id; }) };
   // 動畫速度：CSS 的 --anim（所有 transition／animation 的秒數乘它）
   var ANIM = { slow: 1.6, mid: 1, fast: 0.5, none: 0 };
   // 棋子字體：設定頁的選項就是這張表（id 記在設定裡；label 是 i18n 的鍵；stack 放進 CSS 的 --font-piece；weight 放進 --piece-wt；
@@ -147,6 +149,7 @@
     r.style.setProperty('--font-piece', f.stack);
     r.style.setProperty('--piece-wt', String(f.weight));
     r.style.setProperty('--anim', String(ANIM[s.anim]));
+    r.setAttribute('data-read', s.readSize);
     var tc = document.querySelector('meta[name="theme-color"]');
     if (tc) tc.setAttribute('content', getComputedStyle(document.body).backgroundColor);
   }
@@ -420,9 +423,12 @@
 
   // 依可用的寬與高算格子大小（作者 2026-10-24：手機上棋盤和面板要在一個畫面裡、不捲動）。
   // 做法：量 main 現在的總高（含安全區內距、上下兩條、狀態列、面板、間距、棋盤內距），扣掉格子本身的高度＝其他東西的高度；
-  // 畫面高度減掉它，再除以列數；寬度扣掉左右兩欄（顯示時）再除以欄數。直式最大 80、橫放最大 96。不到 44 時先換緊湊版（html.tight），還不到 44 才退到 42（最後手段）。
-  // 攤開以後（終局、不會再點棋盤）：狀態列收起來，格子可以小到 28，結果條和整個棋盤一定在一個畫面裡
-  var MIN_CELL = 44, LAST_CELL = 42, LAST_CELL_REVEALED = 28;
+  // 畫面高度減掉它，再除以列數；寬度扣掉左右兩欄（顯示時）再除以欄數。直式最大 80、橫放最大 96。不到 44 時先換緊湊版（html.tight），還不到 44 就照放得下的大小縮。
+  // 2026-12-12 起對局頁整頁不捲（lockPage）：原本最小 42（橫放 568×320 會多出 18px 要捲），改成跟攤開以後一樣最小 28。
+  // 568×320、780×300、直式 360×400 量過整頁在一個畫面裡；更矮的（568×270）格子到 28 還是放不下，下面那條的認輸鈕超出畫面下緣 9px（鎖著捲不到）
+  // 攤開以後（終局、不會再點棋盤）：狀態列收起來，格子可以小到 28。矮的畫面（例如 568×270、780×300、直式 360×440 以下）格子到 28 時結果條還是會壓到棋盤下面幾列：
+  // 攤開時整頁鎖拿掉（reveal 的 lockPage(false)、showPage 看 G.revealed），reveal 再把頁面往上捲，讓整個棋盤露在結果條上面；開新局、接著下再鎖回
+  var MIN_CELL = 44, LAST_CELL = 28, LAST_CELL_REVEALED = 28;
   function fitCell(cols, rows, land) {
     var game = $('game'), main = document.querySelector('main'), cs = getComputedStyle(main);
     var cur = parseFloat(game.style.getPropertyValue('--cell')) || 64;
@@ -569,7 +575,7 @@
     renderSide($('sideTop'), 1 - G.me); renderSide($('sideBottom'), G.me);
   }
   function labelKeyOf(cg) { return cg ? JSON.stringify([cg.short, cg.nmScale, I18N.getLang(), G.bot, G.me]) : null; }
-  // 認輸鈕的字換了（按一次、時間到變回來）：上下兩條重量一次
+  // 上下兩條重量一次（原本給認輸鈕換字用；2026-12-12 認輸改成確認框以後只剩測試小門 __banqiApp.remeasureBars 在叫）
   function remeasureBars() {
     if (!G.state || G.page !== 'game') return;
     G.barLevel = { top: 0, bottom: 0 }; G.measureTag = true;
@@ -1100,7 +1106,7 @@
     G.over = null; G.revealed = false; G.layout = null; G.record = null;
     if (G.live) clearResume(G.gameTs); // 上一盤還沒下完就開新的：那一盤的「接著下」丟掉
     G.gameTs = Date.now(); G.recAt = null; G.pid = me().id; G.live = true;
-    disarmResign();
+    dropResignAsk();
     RESIGNS.top.hidden = G.bot !== null; // 跟電腦下：上面那條沒有認輸
     $('endOverlay').hidden = true;
     $('endOverlay').classList.remove('revealed');
@@ -1111,7 +1117,9 @@
     stopCard();
     G.sweepAt = 0;
     saySJ();
+    var from = G.page;
     showPage('game');
+    if (from !== 'game') navPush('game', leaveGame); // 「再來一盤」還在對局頁：不多推一筆
     render();
     layoutBoard();
     if (isSJ()) SND.play('sjCard'); // 神將：開場一聲鐘（字卡出來那一下；減少動態效果、動畫「無」不出字卡也照響）
@@ -1125,6 +1133,7 @@
     G.gen++;
     EGW.idle(); // 實驗旗標 egtb：這一盤不再解表、晚到的表丟掉
     stopCard();
+    dropResignAsk(); // 認輸的確認框開著時電腦走完分出勝負：框收起來
     G.over = res;
     G.busy = false;
     G.sel = null;
@@ -1206,6 +1215,7 @@
     G.revealed = true;
     $('endOverlay').classList.add('revealed');
     document.body.classList.add('end-revealed');
+    lockPage(false); // 對局已經結束：整頁鎖拿掉（不然 html.game-lock 的 overflow hidden 底下 scrollBy 捲不動）；開新局、接著下由 showPage 鎖回
     renderEnd();
     renderBoard();
     layoutBoard(); // 面板收起、結果條佔下面的位置
@@ -1215,61 +1225,31 @@
     if (bd.bottom > card.top - 8) window.scrollBy(0, Math.min(bd.bottom - card.top + 8, bd.top));
   }
 
-  // 認輸（作者 2026-10-24）：手指或滑鼠要「長按」約 1 秒（照動畫速度，最短 0.6 秒），按的時候鈕上有進度；早放開＝沒事＋提示「長按才會認輸」；
-  // 按著移出鈕外、捲動、系統取消＝沒事。鍵盤（Enter／Space）與讀屏照舊按兩次（3 秒內），第一次會念「再按一次認輸」。
-  // 每一顆各自算，按了一顆不會動到另一顆
-  var resignArmed = { top: false, bottom: false }, resignTimer = { top: null, bottom: null };
-  var HOLD_MS = 1000, HOLD_MIN = 600;
-  var hold = { top: null, bottom: null }; // 長按中：{ id: pointerId, timer }
-  function holdMs() { return Math.max(HOLD_MIN, HOLD_MS * ANIM[G.set.anim]); }
-  function disarmResign(k) {
-    if (!k) { disarmResign('top'); disarmResign('bottom'); return; }
-    var was = resignArmed[k];
-    resignArmed[k] = false;
-    clearTimeout(resignTimer[k]);
-    RESIGNS[k].textContent = t('game.resign');
-    RESIGNS[k].setAttribute('aria-label', t('game.resignLabel'));
-    if (was) remeasureBars();
-  }
-  // 鍵盤與讀屏：按兩次
-  function onResign(k) {
-    if (G.over || !G.state) return;
+  // 認輸（2026-12-12 作者的父親：長按太難、鈕太小；原本 2026-10-24 的長按與「再按一次」拿掉了）：點一下（手指、滑鼠、鍵盤 Enter／Space、讀屏都一樣）
+  // 開確認框「確定要認輸嗎？」，兩顆大鈕「繼續下棋」（預設焦點、安全的那顆）與「確定認輸」。確認框在畫面正中間、不在認輸鈕的位置：
+  // 連點兩下的第二下落在框外＝繼續下棋；框開了 MS.resignGuard 毫秒內「確定認輸」不收（第二下剛好落在它上面也不算）。
+  // 上一頁（Android 返回鍵）、Esc、點框外＝繼續下棋（「繼續下棋」標了 cancel，走確認框共用的那一套：上一頁由 onNavPop 按它、history 退回對局頁那一筆，
+  // 留在對局頁、不走 leaveGame；確認框自己不推瀏覽紀錄）。兩人同機：按的是哪一條，就是那一條的人認輸（確認框照樣是正的，沒有轉給上方玩家）
+  var resignAsk = null; // 開著的認輸確認框：{ k, el }（el＝它的「繼續下棋」鈕；確認框換成別的框時 dialogCancel 就不是它了）
+  function askResign(k) {
+    if (G.over || !G.state || G.page !== 'game') return;
     if (k === 'top' && G.bot !== null) return; // 跟電腦下：上面那條沒有認輸
-    if (!resignArmed[k]) {
-      resignArmed[k] = true;
-      RESIGNS[k].textContent = t('game.resignConfirm');
-      RESIGNS[k].setAttribute('aria-label', t('game.resignConfirm'));
-      $('srLive').textContent = t('game.resignConfirm'); // 讀屏念出來
-      remeasureBars(); // 字變長了（中文「再按一次認輸」）：那條放不下時一級一級收
-      resignTimer[k] = setTimeout(function () { disarmResign(k); }, MS.resign);
-      return;
-    }
-    doResign(k);
+    if (!$('dialog').hidden) return; // 已經有框開著（連點、別的確認框）
+    var ask = resignAsk = { k: k, el: null }, done = function () { if (resignAsk === ask) resignAsk = null; };
+    showDialog(t('game.resignAsk'), [
+      { label: t('game.resignKeep'), primary: true, focus: true, cancel: true, onClick: done },
+      { label: t('game.resignYes'), danger: true, guard: MS.resignGuard, onClick: function () { done(); doResign(k); } }
+    ], { cls: 'resign-ask' });
+    ask.el = dialogCancel;
   }
-  function holdStart(k, e) {
-    if (G.over || !G.state || (k === 'top' && G.bot !== null)) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    var btn = RESIGNS[k];
-    btn._ptr = Date.now();
-    // 觸控預設會把指標抓在按下去的元素上，移出去也收不到 pointerleave：放掉，才知道手指離開了鈕
-    if (btn.hasPointerCapture && btn.hasPointerCapture(e.pointerId)) btn.releasePointerCapture(e.pointerId);
-    holdCancel(k);
-    var ms = holdMs();
-    btn.style.setProperty('--hold', ms + 'ms');
-    btn.classList.add('holding');
-    hold[k] = { id: e.pointerId, timer: setTimeout(function () { hold[k] = null; btn.classList.remove('holding'); if (!G.over && G.state) doResign(k); }, ms) };
-  }
-  function holdCancel(k, hint) {
-    var h = hold[k];
-    if (!h) return;
-    clearTimeout(h.timer);
-    hold[k] = null;
-    RESIGNS[k].classList.remove('holding');
-    if (hint) toast(t('game.holdHint'));
+  // 確認框開著時這盤自己結束了（電腦走完分出勝負）、換盤、離開對局頁：當成繼續下棋收起來（框已經換成別的確認框時不動它）
+  function dropResignAsk() {
+    var ask = resignAsk;
+    resignAsk = null;
+    if (ask && ask.el && dialogCancel === ask.el && !$('dialog').hidden) hideDialog();
   }
   function doResign(k) {
-    holdCancel('top'); holdCancel('bottom');
-    disarmResign();
+    if (G.over || !G.state) return;
     AI.cancel(); G.thinking = null; // 電腦還在想就停掉
     EGW.idle();
     // 按的是哪一條，就是那一條的人認輸（跟電腦下只有下面那條＝你）
@@ -1287,6 +1267,8 @@
     $('settings').hidden = name !== 'settings';
     $('about').hidden = name !== 'about';
     $('teach').hidden = name !== 'teach'; // 教學頁（teach.js）
+    $('rules').hidden = name !== 'rules'; // 規則頁、技巧頁（開始頁那一列進來）
+    $('tips').hidden = name !== 'tips';
     $('records').hidden = name !== 'records';
     $('profiles').hidden = name !== 'profiles';
     $('replay').hidden = name !== 'replay'; // 棋局回放（replay.js）
@@ -1302,25 +1284,159 @@
       $('toast').hidden = true;
       renderProfileBtn(); // 下完一盤回來：帳號鈕上的積分照新的
     }
-    if (name !== 'game') document.querySelector('main').style.paddingBottom = '';
+    if (name !== 'game') { document.querySelector('main').style.paddingBottom = ''; dropResignAsk(); }
+    lockPage(name === 'game' && !G.revealed); // 攤開整盤以後（從設定頁回來也一樣）不鎖：矮的畫面要捲得到棋盤最下面幾列
     window.scrollTo(0, 0);
   }
+  // 對局頁整頁不動（2026-12-12 作者的父親：「有時候拉到棋盤，盤面會滑動」）：整頁照畫面高排好（layoutBoard），
+  // html.game-lock 把捲動、橡皮筋、下拉重新整理關掉（style.css）；舊的 iOS（15 以前不認 overscroll-behavior、overflow hidden 照樣捲）再擋單指的 touchmove。
+  // 擋的時候放過：兩指（縮放）、自己捲得動的那一塊（確認框的字、太長的結果卡）。離開對局頁、對局結束攤開整盤（reveal）就拿掉，別的頁照常捲
+  var pageLocked = false;
+  function lockPage(on) {
+    document.documentElement.classList.toggle('game-lock', on);
+    if (on === pageLocked) return;
+    pageLocked = on;
+    if (on) document.addEventListener('touchmove', noPageMove, { passive: false });
+    else document.removeEventListener('touchmove', noPageMove, { passive: false });
+  }
+  function noPageMove(e) {
+    if (e.touches && e.touches.length > 1) return;
+    for (var el = e.target; el && el.nodeType === 1 && el !== document.body; el = el.parentNode) {
+      var oy = getComputedStyle(el).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return;
+    }
+    if (e.cancelable) e.preventDefault();
+  }
 
-  // ------------------------------------------------------------ 確認框（第二步 b-2）：buttons＝[{ label, primary, danger, focus, onClick }]
-  var dialogReturn = null;
-  function showDialog(msg, buttons) {
+  // ------------------------------------------------------------ 上一頁（作者 2026-12-12）：手機的返回鍵／返回手勢、瀏覽器的上一頁＝畫面上的「返回」。
+  // 從一頁打開另一頁（設定、關於、教學目錄、教學一章、規則、技巧、紀錄、回放、帳號、對局）＝history.pushState 一筆 { banqiNav, d, page }（d＝第幾層，開始頁 0），
+  // NAV.stack 記著每一筆關掉時要做的事（就是畫面上「返回」原本做的那一支：焦點回到哪、教學從哪一頁進來……都照舊）。
+  // 上一頁（popstate 帶回 d）＝把比 d 深的那幾筆由上往下一筆一筆關掉。畫面上的「返回」：這一頁是我們推的那一筆 → 先照樣關（畫面馬上換），再 history.back()
+  // 把 history 退到同一層（popstate 回來時層數已經對了，不再關一次）；按很快連按兩頁的返回也一樣：退到對的層數為止。所以畫面上的返回和手機的返回走同一條路，不多一筆、不錯位。
+  // 對局頁按上一頁＝回到開始頁、這一盤照「接著下」存好（leaveGame；不認輸、不丟），開始頁接著問要不要接著下（跟重新開網頁一樣）。開始頁按上一頁＝離開（不攔）。
+  // 確認框開著時按上一頁：有標了 cancel 的那一顆（取消、單純的「好」、認輸的「繼續下棋」：按了什麼都不會改）就當按它，沒有就不理；兩種都退回原來那一筆（history.go 往前），不會替他按下會改東西的鈕。
+  // 確認框自己不推瀏覽紀錄（認輸的框也是：對局頁那一筆就是它的上一頁，退回來以後留在對局頁、不走 leaveGame）。
+  // 開網頁時一律從開始頁開始：這一筆 replaceState 成 d 0（不照 history.state 回到深的那一頁）。上一次載入留下的筆（banqiNav 不是這一次的）＝再往回一筆跳過，
+  // 從開始頁按上一頁就是離開；往前（forward）走到已經關掉的筆＝退回來。只用 state，不動網址（#import= 由 index.html 開頭讀走、replaceState 拿掉，跟這裡無關）
+  var NAV = { sid: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), stack: [], hd: 0, wait: false, timer: null, queue: [], off: false };
+  function navState(d) { return { banqiNav: NAV.sid, d: d, page: G.page }; }
+  function navInit() {
+    try { history.replaceState(navState(0), ''); } catch (e) { NAV.off = true; return; }
+    window.addEventListener('popstate', onNavPop);
+  }
+  function navTop() { return NAV.stack.length ? NAV.stack[NAV.stack.length - 1] : null; }
+  // 打開一頁之後推一筆：close＝這一筆被上一頁或「返回」關掉時要做的事
+  function navPush(page, close) {
+    if (NAV.off) return;
+    if (NAV.wait) { NAV.queue.push([page, close]); return; } // history 還在退：退好了再推（不然推在錯的那一筆後面）
+    NAV.stack.push({ page: page, close: close });
+    try { history.pushState(navState(NAV.stack.length), ''); NAV.hd = NAV.stack.length; } catch (e) { NAV.stack.pop(); }
+  }
+  // 我們自己叫的 history.go：popstate 回來時 wait 清掉；萬一沒回來（例如已經是第一筆），1.5 秒後照樣收尾
+  // 沒回來時收尾要照 history.state 再對一次（跟 navSync 一樣讀 state）：確認框開著時上一頁連按兩下（5 ms 內），onNavPop 退回對局頁的 go(+1)
+  // 會被第二下擠掉、兩個都沒走，history 停在 d 0、畫面還在對局頁（d 1），再按上一頁就離開網頁。對不上就照畫面那一層再走一次（只補一次，不會一直重試）
+  function navGo(delta, again) {
+    NAV.wait = true;
+    clearTimeout(NAV.timer);
+    NAV.timer = setTimeout(function () { navSettle(!again); }, 1500);
+    try { history.go(delta); } catch (e) { navSettle(); }
+  }
+  function navSettle(recheck) {
+    NAV.wait = false;
+    clearTimeout(NAV.timer);
+    NAV.timer = null;
+    if (recheck && !NAV.off) {
+      var cur = history.state;
+      if (cur && cur.banqiNav === NAV.sid && typeof cur.d === 'number') {
+        NAV.hd = cur.d;
+        if (NAV.hd !== NAV.stack.length) { navGo(NAV.stack.length - NAV.hd, true); return; } // 排著的頁等這一次走完（popstate 或保險）再推
+      }
+    }
+    var q = NAV.queue;
+    NAV.queue = [];
+    if (q.length && q[q.length - 1][0] === G.page) q.forEach(function (x) { navPush(x[0], x[1]); }); // 排著的那一頁已經關了：不推
+  }
+  // history 退到跟畫面同一層（畫面已經先關了）。現在在第幾層照 history.state 讀（不只信 NAV.hd：萬一某一次 popstate 沒等到，也不會多退、退出這個網頁）
+  function navSync() {
+    if (NAV.off || NAV.wait) return; // 在路上：popstate 回來時再對一次
+    var cur = history.state;
+    if (cur && cur.banqiNav === NAV.sid && typeof cur.d === 'number') NAV.hd = cur.d;
+    if (NAV.hd > NAV.stack.length) navGo(NAV.stack.length - NAV.hd);
+  }
+  function navUnwind(d) {
+    while (NAV.stack.length > d) {
+      var top = NAV.stack.pop();
+      try { top.close(); } catch (e) { console.error(e); }
+    }
+  }
+  // 畫面上的「返回」（一章的「目錄」也是）：這一頁是我們推的那一筆 → 關掉它、history 退一筆；不是（沒有 history、推失敗）→ 直接關（fallback）
+  function navBack(fallback) {
+    var top = navTop();
+    if (top && top.page === G.page) { NAV.stack.pop(); top.close(); navSync(); return; }
+    if (NAV.queue.length && NAV.queue[NAV.queue.length - 1][0] === G.page) NAV.queue.pop(); // 這一頁還排著沒推上去：不推了，直接關
+    fallback();
+  }
+  // 回首頁（結果卡的「回首頁」、別的視窗接手以後的「回首頁」）：畫面回到開始頁，history 一次退回 d 0（那幾筆的 close 不再做：這兩種時候盤已經結束或停了）
+  function navHome() {
+    NAV.stack = [];
+    showPage('start');
+    navSync();
+  }
+  function onNavPop(e) {
+    var st = e.state, ours = !!st && st.banqiNav === NAV.sid, d = ours && typeof st.d === 'number' ? st.d : 0;
+    var mine = NAV.wait;
+    if (mine) { NAV.wait = false; clearTimeout(NAV.timer); NAV.timer = null; }
+    if (st && st.banqiNav && !ours) { navUnwind(0); NAV.hd = 0; navGo(-1); return; } // 上一次載入留下的筆：到開始頁、再往回跳過
+    NAV.hd = d;
+    if (d < NAV.stack.length && !mine && !$('dialog').hidden) { // 確認框開著：安全的才當取消，都退回原來那一筆
+      if (dialogCancel && dialogCancel.isConnected) dialogCancel.click();
+      navGo(NAV.stack.length - d);
+      return;
+    }
+    navUnwind(d);
+    if (NAV.hd > NAV.stack.length) { navGo(NAV.stack.length - NAV.hd); return; } // 往前走到關掉的筆、或畫面已經先關了：退到同一層
+    navSettle();
+  }
+  // 對局頁按上一頁：認輸的確認框收起來（確認框開著時上一頁會先當「繼續下棋」收掉、留在對局頁，走不到這裡；這裡是保險）、
+  // 這一盤存好交出去（跟關掉網頁時 pagehide 存的一樣：beat 0、這個視窗不再是在下的那一個），回開始頁（showPage 拿掉 game-lock，開始頁照常捲），
+  // 接著問要不要接著下（跟重新開網頁一樣；不然在開始頁按「開始」新的一盤會蓋掉它）。已經分出勝負：直接回開始頁
+  function leaveGame() {
+    dropResignAsk();
+    var live = G.live && !G.over && !!G.state;
+    if (live) { saveResume(true); G.live = false; }
+    showPage('start');
+    $('goBtn').focus({ preventScroll: true });
+    if (live) offerResume();
+  }
+
+  // ------------------------------------------------------------ 確認框（第二步 b-2）：showDialog(msg, buttons, opts)
+  // buttons＝[{ label, primary, danger, focus, cancel, guard, onClick }]
+  //   cancel＝按了什麼都不會改的那一顆（取消、單純的「好」、認輸的「繼續下棋」）。手機的返回鍵／上一頁（onNavPop）、Esc、點框外＝按這一顆；
+  //     沒有標 cancel 的確認框這三種都不理。確認框自己不推瀏覽紀錄（上一頁只走 NAV 那一套）
+  //   guard＝框開了幾毫秒內這顆不收（點了沒反應、框也不關；認輸的「確定認輸」）
+  // opts＝{ cls }：卡片多一個 class（認輸：大鈕）；別的確認框不帶
+  var dialogReturn = null, dialogCancel = null, dialogAt = 0;
+  function showDialog(msg, buttons, opts) {
+    opts = opts || {};
     $('dialogMsg').textContent = msg;
     var box = $('dialogBtns'), focusEl = null;
     box.textContent = '';
+    dialogCancel = null;
     buttons.forEach(function (b) {
       var el = document.createElement('button');
       el.type = 'button';
       el.className = (b.primary ? 'good' : 'secondary') + (b.danger ? ' danger' : '');
       el.textContent = b.label;
-      el.addEventListener('click', function () { hideDialog(); if (b.onClick) b.onClick(); });
+      el.addEventListener('click', function () {
+        if (b.guard && Date.now() - dialogAt < b.guard) return;
+        hideDialog(); if (b.onClick) b.onClick();
+      });
       box.appendChild(el);
       if (b.focus || (b.primary && !focusEl)) focusEl = el;
+      if (b.cancel) dialogCancel = el;
     });
+    $('dialog').querySelector('.dialog-card').className = 'dialog-card' + (opts.cls ? ' ' + opts.cls : '');
+    dialogAt = Date.now();
     dialogReturn = document.activeElement;
     $('dialog').hidden = false;
     (focusEl || box.lastChild).focus();
@@ -1329,7 +1445,19 @@
     $('dialog').hidden = true;
     if (dialogReturn && dialogReturn.focus && dialogReturn.getClientRects().length) dialogReturn.focus();
     dialogReturn = null;
+    dialogCancel = null;
   }
+  // Esc、點框外：按標了 cancel 的那一顆（跟上一頁一樣）；沒有那一顆＝不理
+  function cancelDialog() {
+    var el = dialogCancel;
+    if ($('dialog').hidden || !el || !el.isConnected) return false;
+    el.click();
+    return true;
+  }
+  $('dialog').addEventListener('click', function (e) { if (e.target === $('dialog')) cancelDialog(); }); // 點框外（半透明的底）
+  document.addEventListener('keydown', function (e) {
+    if ((e.key === 'Escape' || e.key === 'Esc') && cancelDialog()) { e.preventDefault(); e.stopPropagation(); }
+  });
 
   // ------------------------------------------------------------ 帳號（第二步 b-2；照五子棋的帳號頁：換、加、改名、刪除要確認）
   function me() { return GS.current() || GS.profileList()[0]; }
@@ -1396,7 +1524,7 @@
       btn('secondary prof-rename', t('profiles.rename'), function () { openProfForm(p.id); });
       var del = btn('secondary danger prof-del', t('profiles.delete'), function () {
         showDialog(t('profiles.deleteAsk', { name: p.name }), [
-          { label: t('profiles.cancel'), focus: true },
+          { label: t('profiles.cancel'), focus: true, cancel: true },
           { label: t('profiles.deleteYes'), danger: true, onClick: function () { GS.deleteProfile(p.id); afterProfileChange(); $('profBack').focus(); } }
         ]);
       });
@@ -1427,7 +1555,8 @@
     $('profForm').hidden = true;
     $('profAdd').hidden = false;
   }
-  function openProfiles() { closeProfForm(); showPage('profiles'); renderProfiles(); $('profBack').focus({ preventScroll: true }); }
+  function openProfiles() { closeProfForm(); showPage('profiles'); renderProfiles(); $('profBack').focus({ preventScroll: true }); navPush('profiles', closeProfiles); }
+  function closeProfiles() { closeProfForm(); showPage('start'); $('profileBtn').focus(); }
 
   // ------------------------------------------------------------ 紀錄（第二步 b-2；照五子棋的紀錄頁：表格、最近的盤）
   // 不認得的等級（之後的版本存的紀錄）：寫「第 n 級」，不要錯寫成入門
@@ -1588,7 +1717,8 @@
   }
   function ymd(at) { var d = new Date(at); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
   var recOpen = { reasons: false, recent: false, ach: false };
-  function openRecords() { showPage('records'); renderRecords(); $('recBack').focus({ preventScroll: true }); }
+  function openRecords() { showPage('records'); renderRecords(); $('recBack').focus({ preventScroll: true }); navPush('records', closeRecords); }
+  function closeRecords() { showPage('start'); $('recordsBtn').focus(); }
   // 棋局回放（replay.js）：紀錄頁「最近的盤」的「回放」鈕；回來時焦點回到同一盤的鈕
   function replayBtn(g) {
     var b = cellEl('button', 'secondary rec-replay', t('rp.btn'));
@@ -1598,6 +1728,7 @@
     b.addEventListener('click', function () {
       var r = GS.recOf(g.ts);
       if (!r || !window.BanqiReplay.open(g, r)) toast(t('rp.bad'));
+      else navPush('replay', window.BanqiReplay.back); // 回放頁的返回（replay.js 的 back：停止自動播放、回紀錄頁）
     });
     return b;
   }
@@ -1646,7 +1777,7 @@
     renderRecords();
     renderProfileBtn();
     if (!r.ok && r.error === 'restore') { devWriteFail(r); return r; } // 存不下、原本的也放不回去（stats.js 的 importText）：讓他把原本的紀錄存成檔案
-    showDialog(importMsg(r), [{ label: t('io.ok'), primary: true }]);
+    showDialog(importMsg(r), [{ label: t('io.ok'), primary: true, cancel: true }]);
     return r;
   }
   function importFile(f) {
@@ -1789,18 +1920,18 @@
     var no = function () { if (fromHash) { pendingClear(); seenAdd(fp); } if (onCancel) onCancel(); };
     if (partial) {
       showDialog(text, [
-        { label: t('mv.cancel'), onClick: no },
+        { label: t('mv.cancel'), cancel: !fromHash, onClick: no },
         { label: t('mv.merge'), primary: true, focus: true, onClick: function () { devMergeIn(r.env, onCancel, o); } }
       ]);
     } else if (here.games > 0) {
       showDialog(text, [
-        { label: t('mv.cancel'), onClick: no },
+        { label: t('mv.cancel'), cancel: !fromHash, onClick: no },
         { label: t('mv.overwrite'), danger: true, onClick: function () { devApply(r.data, onCancel, o); } },
         { label: t('mv.merge'), primary: true, focus: true, onClick: function () { devMergeIn(r.env, onCancel, o); } }
       ]);
     } else {
       showDialog(text, [
-        { label: t('mv.cancel'), onClick: no },
+        { label: t('mv.cancel'), cancel: !fromHash, onClick: no },
         { label: t('mv.moveIn'), primary: true, focus: true, onClick: function () { devApply(r.data, onCancel, o); } }
       ]);
     }
@@ -2192,7 +2323,7 @@
     G.last = Array.isArray(o.last) ? o.last.filter(function (q) { return q === (q | 0) && q >= 0 && q < E.N; }) : [];
     G.shown = null; G.busy = false; G.over = null; G.revealed = false; G.layout = null; G.record = null; G.lastRec = null;
     G.gameTs = o.ts; G.recAt = typeof o.recAt === 'number' ? o.recAt : null; G.pid = o.pid; G.live = true;
-    disarmResign();
+    dropResignAsk();
     RESIGNS.top.hidden = G.bot !== null;
     $('endOverlay').hidden = true;
     $('endOverlay').classList.remove('revealed');
@@ -2201,7 +2332,9 @@
     stopCard(); // 接著下的盤不出神將的開場字卡（不是新開的一盤）；小框開局掃一次
     G.sweepAt = 0;
     $('sjSay').textContent = '';
+    var from = G.page;
     showPage('game');
+    if (from !== 'game') navPush('game', leaveGame);
     render();
     layoutBoard();
     sweepCap();
@@ -2218,7 +2351,7 @@
     EGW.idle();
     G.busy = true; // 棋盤不能再點
     if (G.page === 'game') render();
-    showDialog(t(key), [{ label: t('resume.toHome'), primary: true, onClick: function () { showPage('start'); } }]);
+    showDialog(t(key), [{ label: t('resume.toHome'), primary: true, onClick: navHome }]);
   }
   window.addEventListener('storage', function (e) {
     if (!G.live) return;
@@ -2237,11 +2370,13 @@
 
   // ------------------------------------------------------------ 設定頁：開始頁與對局頁都進得來；對局頁進來時對局照走（電腦照想、照下、計時器不停），回去時原封不動
   function openSettings(e) {
-    if (G.page !== 'settings') G.back = G.page;
+    var push = G.page !== 'settings';
+    if (push) G.back = G.page;
     G.backBtn = e && e.currentTarget ? e.currentTarget.id : null;
     syncSettingsForm();
     showPage('settings');
     $('setBack').focus({ preventScroll: true });
+    if (push) navPush('settings', closeSettings);
   }
   function closeSettings() {
     if (G.back === 'game' && G.state) {
@@ -2281,14 +2416,15 @@
     renderAbout();
     showPage('about');
     $('aboutBack').focus({ preventScroll: true });
+    navPush('about', closeAbout);
   }
   function closeAbout() {
     showPage('settings');
     $('aboutBtn').focus();
   }
 
-  // ------------------------------------------------------------ 教學頁（2026-12-11；teach.js）：設定頁「教學」進來。目錄與一章同一頁換著顯示；
-  // 返回：看一章時回目錄（焦點回到那一章的鈕）、看目錄時回設定頁。內容只有中文（英文介面多一行 teach.zhOnly）。
+  // ------------------------------------------------------------ 教學頁（2026-12-11；teach.js）：設定頁「教學」進來（2026-12-12 起開始頁那一列的「教學」也進得來）。目錄與一章同一頁換著顯示；
+  // 返回：看一章時回目錄（焦點回到那一章的鈕）、看目錄時回進來的那一頁（G.teachFrom：開始頁或設定頁，焦點回到進來的那一顆鈕）。內容只有中文（英文介面多一行 teach.zhOnly）。
   // 示意圖照對局頁棋盤的樣子（.board-wrap、.board、.cell、.disc），格子小一點、不能點；兩套主題的樣子直接沿用
   var TEACH = window.BanqiTeach || null;
   var TEACH_CELL = 40;
@@ -2366,6 +2502,26 @@
     card.appendChild(ol);
     box.appendChild(card);
   }
+  // 教學的粗體（2026-12-12 作者：「教學的重點請粗體」）：teach.js 文字裡的 **…** 畫成 <strong>，切法在 TEACH.bold（[[ ]] 換成字以後依 ** 切，落單的 ** 照字面顯示）。
+  // 只用 createElement＋textContent，不用 innerHTML。nw：表格的格子，只在「，」後面換行——每一段包成 span.nw，strong 放在 span 裡面（粗體跨過「，」就拆成兩個 strong）
+  function teachText(el, s, nw) {
+    var sp = null;
+    TEACH.bold(s).forEach(function (seg) {
+      var parts = nw ? seg.t.split('，') : [seg.t];
+      parts.forEach(function (part, k) {
+        var txt = part + (k < parts.length - 1 ? '，' : ''), host = el;
+        if (!txt) return;
+        if (nw) {
+          if (!sp) { sp = document.createElement('span'); sp.className = 'nw'; el.appendChild(sp); }
+          host = sp;
+        }
+        if (seg.b) { var st = document.createElement('strong'); st.textContent = txt; host.appendChild(st); }
+        else host.appendChild(document.createTextNode(txt));
+        if (k < parts.length - 1) sp = null; // 「，」後面開新的一段
+      });
+    });
+    return el;
+  }
   function renderTeachChapter(id) {
     var L = TEACH.LESSONS[id], body = $('teachBody');
     body.textContent = '';
@@ -2376,35 +2532,35 @@
     L.blocks.forEach(function (b) {
       var el;
       if (b.h) { el = document.createElement('h3'); el.textContent = TEACH.plain(b.h); }
-      else if (b.p) { el = document.createElement('p'); el.textContent = TEACH.plain(b.p); }
-      else if (b.note) { el = document.createElement('p'); el.className = 'note'; el.textContent = TEACH.plain(b.note); }
+      else if (b.p) el = teachText(document.createElement('p'), b.p);
+      else if (b.note) { el = document.createElement('p'); el.className = 'note'; teachText(el, b.note); }
       else if (b.ul) {
         el = document.createElement('ul');
-        b.ul.forEach(function (x) { var li = document.createElement('li'); li.textContent = TEACH.plain(x); el.appendChild(li); });
+        b.ul.forEach(function (x) { el.appendChild(teachText(document.createElement('li'), x)); });
       } else if (b.fig) el = teachDiagram(TEACH.DIAGRAMS[b.fig]);
       else if (b.table) {
         el = document.createElement('table');
         el.className = 'teach-table';
         var tr = document.createElement('tr');
         // 表頭也不拆字（320 寬時「你的」不會拆成兩行）
-        b.table.head.forEach(function (x) { var th = document.createElement('th'), sp = document.createElement('span'); th.scope = 'col'; sp.className = 'nw'; sp.textContent = TEACH.plain(x); th.appendChild(sp); tr.appendChild(th); });
+        b.table.head.forEach(function (x) { var th = document.createElement('th'), sp = document.createElement('span'); th.scope = 'col'; sp.className = 'nw'; teachText(sp, x); th.appendChild(sp); tr.appendChild(th); });
         el.appendChild(tr);
         b.table.rows.forEach(function (row) {
           var r = document.createElement('tr');
           row.forEach(function (x, i) {
             var c = document.createElement(i === 0 ? 'th' : 'td');
             if (i === 0) c.scope = 'row';
-            // 「3/31，約 10%」：放得下一行；窄的畫面（320 寬）只在「，」後面換行，數字不會拆開
-            TEACH.plain(x).split('，').forEach(function (part, k, all) {
-              var sp = document.createElement('span');
-              sp.className = 'nw';
-              sp.textContent = part + (k < all.length - 1 ? '，' : '');
-              c.appendChild(sp);
-            });
+            // 「3/31，約 10%」：放得下一行；窄的畫面（320 寬）只在「，」後面換行，數字不會拆開（teachText 的 nw：每段一個 span.nw）
+            teachText(c, x, true);
             r.appendChild(c);
           });
           el.appendChild(r);
         });
+        // 字放大到特大時 320 寬可能放不下：表格在自己的框裡橫捲，不撐寬整頁（.teach-table-wrap）
+        var tw = document.createElement('div');
+        tw.className = 'teach-table-wrap';
+        tw.appendChild(el);
+        el = tw;
       }
       if (el) body.appendChild(el);
     });
@@ -2426,21 +2582,27 @@
   }
   function showTeachView(chapterId) {
     G.teachCh = chapterId || null;
+    $('teachTocBtn').hidden = !chapterId; // 閱讀列的「目錄」只在看一章時有
     $('teachLang').hidden = I18N.getLang() !== 'en';
     $('teachToc').hidden = !!chapterId;
     $('teachBody').hidden = !chapterId;
     window.scrollTo(0, 0);
   }
   function openTeach() {
+    G.teachFrom = G.page === 'start' ? 'start' : 'settings'; // 開始頁那一列的「教學」或設定頁的「教學」：返回回到進來的那一頁
     renderTeachToc();
     showPage('teach');
     showTeachView(null);
     $('teachBack').focus({ preventScroll: true });
+    navPush('teach', closeTeach);
   }
+  // 一章也推一筆：一章 → 上一頁 → 目錄 → 上一頁 → 進來的那一頁（closeTeach 看 G.teachCh 決定回目錄還是回去）
   function openTeachChapter(id) {
+    var push = !G.teachCh;
     renderTeachChapter(id);
     showTeachView(id);
     $('teachBack').focus({ preventScroll: true });
+    if (push) navPush('teach', closeTeach);
   }
   function closeTeach() {
     if (G.teachCh) {
@@ -2448,6 +2610,11 @@
       showTeachView(null);
       var b = $('teachCh-' + was);
       if (b) b.focus({ preventScroll: true });
+      return;
+    }
+    if (G.teachFrom === 'start') {
+      showPage('start');
+      $('teachHomeBtn').focus({ preventScroll: true });
       return;
     }
     showPage('settings');
@@ -2536,7 +2703,7 @@
     var patch = {};
     patch[k] = v;
     saveSettings(patch);
-    if (k === 'theme' || k === 'scheme' || k === 'font' || k === 'anim') applyLook();
+    if (k === 'theme' || k === 'scheme' || k === 'font' || k === 'anim' || k === 'readSize') applyLook();
     else if (k === 'colDefault') { G.colMode = v; renderIntel(); }
     else if (k === 'drawPlies') { check('drawPlies', v); check('setDrawPlies', v); readSetup(); } // 開始頁那一組和這裡是同一個設定；這一盤不變，下一盤才用
     else if (k === 'noChase') readSetup(); // 禁止長捉：這一盤不變，下一盤才用（開始頁的規則說明跟著）
@@ -2557,9 +2724,53 @@
       noChase: G.set.noChase === 'on' };
     $('firstMe').textContent = t(G.setup.opponent === 'pvp' ? 'first.mePvp' : 'first.me'); // 兩人同機：「我（下方）」
     $('levelCard').hidden = G.setup.opponent !== 'bot'; // 等級只在選電腦時出現
-    $('rulesDraw').textContent = t('rules.draw', { n: G.setup.drawPlies });
-    $('rulesNoChase').hidden = !G.setup.noChase; // 禁止長捉：開著時規則裡才有這一條
+    fillRules(G.setup);
     renderProfileBtn(); renderLevelNote(); // 積分是每種玩法各自的：換玩法時帳號鈕上的分數、等級底下的「對手 N 分」跟著換
+  }
+  // 規則頁裡跟著設定的兩條：平手步數的數字、禁止長捉（開著時規則裡才有這一條）。readSetup 每次都填；打開規則頁時 openRules 先 readSetup 再填一次
+  function fillRules(s) {
+    $('rulesDraw').textContent = t('rules.draw', { n: s.drawPlies });
+    $('rulesNoChase').hidden = !s.noChase;
+  }
+
+  // ------------------------------------------------------------ 閱讀列（作者 2026-12-12）：規則、技巧、教學（目錄與一章）、關於四頁最上面一條，捲動時黏在頂端（style.css 的 .read-bar）：
+  // 返回、（看一章時）目錄、字體大小三顆（標準／大／特大，aria-pressed）。字體大小記在設定的 readSize，四頁的三顆一起換。
+  // 換大小時，畫面最上面（閱讀列底下）那一段字留在原來的位置（不然字一放大，正在讀的那一段就被推到下面去）
+  function syncReadSize() {
+    document.querySelectorAll('.read-size button[data-rs]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-rs') === G.set.readSize)); });
+  }
+  function setReadSize(v) {
+    if (CHOICES.readSize.indexOf(v) < 0) return;
+    var page = $(G.page), bar = page && page.querySelector('.read-bar'), anchor = null, top = 0;
+    if (bar && window.scrollY > 0) {
+      var y = bar.getBoundingClientRect().bottom + 4, el = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(y));
+      if (el && page.contains(el) && !bar.contains(el)) { anchor = el; top = el.getBoundingClientRect().top; }
+    }
+    setSetting('readSize', v);
+    syncReadSize();
+    if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+  }
+
+  // ------------------------------------------------------------ 規則頁、技巧頁（作者 2026-12-12）：開始頁那一列「規則｜技巧｜教學」的前兩顆進來，返回回到開始頁、焦點回到那一顆鈕。
+  // 打開時焦點放在頁首的標題（h1 tabindex=-1），讀屏先念這一頁是什麼
+  function openRules() {
+    readSetup(); // 現在開始頁、設定頁的設定 → 規則裡的平手步數、禁止長捉
+    showPage('rules');
+    $('rulesTitle').focus({ preventScroll: true });
+    navPush('rules', closeRules);
+  }
+  function closeRules() {
+    showPage('start');
+    $('rulesBtn').focus({ preventScroll: true });
+  }
+  function openTips() {
+    showPage('tips');
+    $('tipsTitle').focus({ preventScroll: true });
+    navPush('tips', closeTips);
+  }
+  function closeTips() {
+    showPage('start');
+    $('tipsBtn').focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------ 開始頁的等級滑桿（作者 2026-10-25）
@@ -3131,10 +3342,6 @@
     renderAbout();
     readSetup();
     check('lang', I18N.getLang());
-    ['top', 'bottom'].forEach(function (k) {
-      RESIGNS[k].setAttribute('aria-label', t(resignArmed[k] ? 'game.resignConfirm' : 'game.resignLabel'));
-      if (resignArmed[k]) RESIGNS[k].textContent = t('game.resignConfirm');
-    });
     if (G.state && G.page === 'game') { render(); renderEnd(); layoutBoard(); }
     else if (G.state) { render(); renderEnd(); }
     renderProfileBtn();
@@ -3145,6 +3352,7 @@
 
   function init() {
     if (MOVED_TO) { moveAway(); return; } // 搬家版：不建帳號、不開棋盤，直接帶著紀錄轉到新網址
+    navInit(); // 上一頁（手機的返回鍵）：這一筆＝開始頁 d 0
     G.set = readSettings();
     SND.setEnabled(G.set.sound === 'on');
     MUS.setStyle(G.set.musicStyle);
@@ -3153,7 +3361,7 @@
     GS.profileList().forEach(function (p) { GS.achSync(p.id); }); // 成就：照現有的紀錄回推（開新版第一次開頁、別的視窗下完的盤），不出結算卡那一行
     G.colMode = G.set.colDefault;
     // 棋局回放（replay.js）：換頁、時間與等級的寫法、返回紀錄頁由這裡給
-    window.BanqiReplay.init({ showPage: showPage, back: closeReplay, whenText: whenText, levelName: levelName, timeOf: GS.timeOf,
+    window.BanqiReplay.init({ showPage: showPage, back: closeReplay, navBack: navBack, whenText: whenText, levelName: levelName, timeOf: GS.timeOf,
       colMode: function () { return G.colMode; } });
     applyLook();
     if (MQ) {
@@ -3176,11 +3384,23 @@
     document.querySelectorAll('#settings input[type="radio"]').forEach(function (el) { el.addEventListener('change', onSettingInput); });
     $('setBtnStart').addEventListener('click', openSettings);
     $('setBtnGame').addEventListener('click', openSettings);
-    $('setBack').addEventListener('click', closeSettings);
+    $('setBack').addEventListener('click', function () { navBack(closeSettings); });
     $('aboutBtn').addEventListener('click', openAbout);
-    $('aboutBack').addEventListener('click', closeAbout);
+    $('aboutBack').addEventListener('click', function () { navBack(closeAbout); });
     $('teachBtn').addEventListener('click', openTeach);
-    $('teachBack').addEventListener('click', closeTeach);
+    $('teachBack').addEventListener('click', function () { navBack(closeTeach); });
+    $('teachTocBtn').addEventListener('click', function () { navBack(closeTeach); }); // 一章的「目錄」：一章的上一頁就是目錄
+    // 開始頁那一列：規則｜技巧｜教學（教學跟設定頁的「教學」是同一頁，openTeach 記下從哪一頁進來）
+    $('rulesBtn').addEventListener('click', openRules);
+    $('rulesBack').addEventListener('click', function () { navBack(closeRules); });
+    $('tipsBtn').addEventListener('click', openTips);
+    $('tipsBack').addEventListener('click', function () { navBack(closeTips); });
+    $('teachHomeBtn').addEventListener('click', openTeach);
+    // 閱讀列的字體大小（四頁各一組，一起換）
+    document.querySelectorAll('.read-size button[data-rs]').forEach(function (b) {
+      b.addEventListener('click', function () { setReadSize(b.getAttribute('data-rs')); });
+    });
+    syncReadSize();
     $('updatePill').addEventListener('click', function () { location.reload(); });
     watchSW();
     $('goBtn').addEventListener('click', function () { readSetup(); startGame(G.setup); });
@@ -3190,33 +3410,16 @@
       if (G.over || G.busy || !s || !s.chain || !isHuman(s.turn)) return;
       play({ type: 'stop' });
     });
+    // 認輸：點一下開確認框（手指、滑鼠、鍵盤、讀屏都是 click）
     ['bottom', 'top'].forEach(function (k) {
-      var btn = RESIGNS[k];
-      btn.setAttribute('aria-label', t('game.resignLabel'));
-      // 指標（手指、滑鼠、筆）：長按
-      btn.addEventListener('pointerdown', function (e) { holdStart(k, e); });
-      btn.addEventListener('pointerup', function () { holdCancel(k, true); });
-      btn.addEventListener('pointerleave', function () { holdCancel(k); });
-      btn.addEventListener('pointercancel', function () { holdCancel(k); });
-      btn.addEventListener('pointermove', function (e) {
-        if (!hold[k]) return;
-        var r = btn.getBoundingClientRect();
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) holdCancel(k);
-      });
-      btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-      // click：指標按完也會來一個 click，那個不算；鍵盤（Enter／Space）與讀屏的 click（detail 0、前面沒有 pointerdown）＝按兩次
-      btn.addEventListener('click', function (e) {
-        if (e.detail !== 0 && Date.now() - (btn._ptr || 0) < 4000) return;
-        onResign(k);
-      });
+      RESIGNS[k].addEventListener('click', function () { askResign(k); });
     });
-    window.addEventListener('scroll', function () { holdCancel('top'); holdCancel('bottom'); }, { passive: true });
     G.intel = loadSettings().intel !== 'hidden';
     renderIntel();
     $('intelBtn').addEventListener('click', function () { setIntel(!G.intel); });
     $('revealBtn').addEventListener('click', reveal);
     $('againBtn').addEventListener('click', function () { startGame(G.setup); });
-    $('homeBtn').addEventListener('click', function () { showPage('start'); });
+    $('homeBtn').addEventListener('click', navHome);
     window.addEventListener('resize', scheduleLayout);
     window.addEventListener('orientationchange', scheduleLayout);
     window.addEventListener('resize', fitStartBar); // 開始頁標題那一列：寬度變了重新挑放得下的樣子
@@ -3224,8 +3427,8 @@
     // 帳號、紀錄（第二步 b-2）
     $('profileBtn').addEventListener('click', openProfiles);
     $('recordsBtn').addEventListener('click', openRecords);
-    $('recBack').addEventListener('click', function () { showPage('start'); $('recordsBtn').focus(); });
-    $('profBack').addEventListener('click', function () { closeProfForm(); showPage('start'); $('profileBtn').focus(); });
+    $('recBack').addEventListener('click', function () { navBack(closeRecords); });
+    $('profBack').addEventListener('click', function () { navBack(closeProfiles); });
     document.querySelectorAll('input[name="recMode"]').forEach(function (el) { el.addEventListener('change', renderRecords); });
     $('exportBtn').addEventListener('click', exportBackup);
     $('importBtn').addEventListener('click', function () { $('importFile').value = ''; $('importFile').click(); });
@@ -3275,6 +3478,8 @@
       MUS: MUS,
       fitStartBar: fitStartBar, BAR_FITS: BAR_FITS,
       dangerSquares: dangerSquares,
+      // 上一頁：現在幾層、每一層是哪一頁、history 那一筆的層數、是不是還在退
+      nav: function () { return { d: NAV.stack.length, pages: NAV.stack.map(function (x) { return x.page; }), hd: NAV.hd, wait: NAV.wait, state: history.state, sid: NAV.sid }; },
       // 關於頁、有新版本：假裝某個地方回報了版本號 v（回傳有沒有出膠囊）、看過的版本號
       renderAbout: renderAbout, seenVersion: seenVersion, versionLog: function () { return versionLog.slice(); },
       // 匯出／匯入：最後一次匯出的 { name, text }、匯入一段文字（跟選檔案一樣跑完、出那一句）

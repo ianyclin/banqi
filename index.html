@@ -39,7 +39,7 @@
 <!-- 預設的棋子字型（霞鶩文楷子集，內部名稱 Banqi Kai TC，只有 14 個字、約 4.7 KB）先載，棋子不會先用系統字畫一次再換 -->
 <link rel="preload" href="fonts/lxgw-wenkai-tc.woff2" as="font" type="font/woff2" crossorigin>
 <!-- 版本號與載入網址（tools/README-release.md 第 7 節第一組）：manifest、style.css、script 都帶 ?v=版本號，改版時瀏覽器一定重抓 -->
-<script>var BANQI_VERSION = 'v0.2.7'; // 版本號：發布時 tools/release.py 在 dist/ 的副本裡改
+<script>var BANQI_VERSION = 'v0.2.8'; // 版本號：發布時 tools/release.py 在 dist/ 的副本裡改
 function vurl(p) { return p + '?v=' + encodeURIComponent(BANQI_VERSION); }
 document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '">\n<link rel="stylesheet" href="' + vurl('style.css') + '">');</script>
 </head>
@@ -136,44 +136,13 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
       </div>
     </div>
     <button type="button" id="goBtn" class="big" data-i18n="start.go"></button>
-    <details class="card rules" id="rules">
-      <summary data-i18n="start.rules"></summary>
-      <ul>
-        <li data-i18n="rules.goal"></li>
-        <li data-i18n="rules.start"></li>
-        <li data-i18n="rules.turn"></li>
-        <li data-i18n="rules.rank"></li>
-        <li data-i18n="rules.king"></li>
-        <li data-i18n="rules.cannon"></li>
-        <li id="rulesDraw"></li>
-        <!-- 禁止長捉（規格 8.5）：設定開著時才顯示（app.js readSetup） -->
-        <li id="rulesNoChase" data-i18n="rules.noChase" hidden></li>
-      </ul>
-      <p class="rules-sub" data-i18n="rules.chainHead"></p>
-      <ul>
-        <li data-i18n="rules.chain1"></li>
-        <li data-i18n="rules.chain2"></li>
-        <li data-i18n="rules.chain3"></li>
-        <li data-i18n="rules.chain4"></li>
-      </ul>
-    </details>
-    <!-- 技巧：預設收起，樣子照規則卡（同一個 .rules）；字都在 i18n.js 的 tips.* -->
-    <details class="card rules" id="tipsCard">
-      <summary data-i18n="tips.title"></summary>
-      <ul>
-        <li data-i18n="tips.t1"></li>
-        <li data-i18n="tips.t2"></li>
-        <li data-i18n="tips.t3"></li>
-        <li data-i18n="tips.t4"></li>
-        <li data-i18n="tips.t5"></li>
-        <li data-i18n="tips.t6"></li>
-        <li data-i18n="tips.t7"></li>
-        <li data-i18n="tips.t8"></li>
-        <li data-i18n="tips.t9"></li>
-        <li data-i18n="tips.t10"></li>
-      </ul>
-      <p class="tips-src" data-i18n="tips.src"></p>
-    </details>
+    <!-- 規則、技巧、教學（作者 2026-12-12）：一列三顆一樣寬的次要鈕，各開一頁（#rules、#tips、#teach），返回回到開始頁。
+         原來這裡的規則卡、技巧卡（收起的 details）搬到那兩頁，內容不變。放不下時鈕裡的字換行，不會超出畫面 -->
+    <div class="home-row" id="homeRow">
+      <button type="button" id="rulesBtn" class="secondary" data-i18n="start.rules"></button>
+      <button type="button" id="tipsBtn" class="secondary" data-i18n="tips.title"></button>
+      <button type="button" id="teachHomeBtn" class="secondary" data-i18n="teach.title"></button>
+    </div>
   </section>
 
   <!-- 對局頁：上＝對方、下＝我（兩人同機時是下方玩家）。
@@ -431,10 +400,13 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
   <!-- 關於頁（設定頁最下面的「關於」進來，返回回到設定頁；照五子棋 gomoku/index.html 的 #about、gomoku/docs/review-mode-spec.md 第 I 段）。
        文字都在 i18n.js 的 about.*／gloss.*；版本、七個等級、積分的數字由 app.js 的 renderAbout 照 BANQI_VERSION、ai.js 的 LEVELS、rating.js 填 -->
   <section id="about" class="page" hidden>
-    <div class="topbar">
+    <!-- 閱讀列（作者 2026-12-12）：捲動時黏在頂端（安全區底下）；返回、字體大小三顆（標準／大／特大，記在設定的 readSize，四頁一起換）。規則、技巧、教學、關於四頁一樣 -->
+    <div class="read-bar">
       <button type="button" id="aboutBack" class="link back" data-i18n="settings.back"></button>
+      <div class="read-size" role="group" data-i18n-attr="aria-label:read.size"><button type="button" class="rs" data-rs="std" aria-pressed="true" data-i18n="read.std" data-i18n-attr="aria-label:read.stdLabel;title:read.stdLabel"></button><button type="button" class="rs" data-rs="big" aria-pressed="false" data-i18n="read.big" data-i18n-attr="aria-label:read.bigLabel;title:read.bigLabel"></button><button type="button" class="rs" data-rs="huge" aria-pressed="false" data-i18n="read.huge" data-i18n-attr="aria-label:read.hugeLabel;title:read.hugeLabel"></button></div>
+    </div>
+    <div class="topbar read-head">
       <h1 class="set-title" data-i18n="about.title"></h1>
-      <span class="topbar-spacer" aria-hidden="true"></span>
     </div>
     <div class="card">
       <h2 id="aboutVersion"></h2>
@@ -531,18 +503,80 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
     </details>
   </section>
 
-  <!-- 教學頁（2026-12-11；設定頁的「教學」進來）：目錄（#teachToc）與一章的內容（#teachBody）同一頁換著顯示。
-       返回：看一章時回目錄、看目錄時回設定頁。章節、內容、示意圖都在 teach.js（數字由 tools/teach-check.js 用引擎核對），畫法在 app.js 的 renderTeach* -->
+  <!-- 教學頁（2026-12-11；設定頁的「教學」進來，2026-12-12 起開始頁那一列的「教學」也進得來）：目錄（#teachToc）與一章的內容（#teachBody）同一頁換著顯示。
+       返回：看一章時回目錄、看目錄時回進來的那一頁（開始頁或設定頁）。章節、內容、示意圖都在 teach.js（數字由 tools/teach-check.js 用引擎核對），畫法在 app.js 的 renderTeach* -->
   <section id="teach" class="page" hidden>
-    <div class="topbar">
+    <div class="read-bar">
       <button type="button" id="teachBack" class="link back" data-i18n="settings.back"></button>
+      <!-- 看一章時才有：回目錄（就是一章的上一頁） -->
+      <button type="button" id="teachTocBtn" class="link" data-i18n="teach.toc" hidden></button>
+      <div class="read-size" role="group" data-i18n-attr="aria-label:read.size"><button type="button" class="rs" data-rs="std" aria-pressed="true" data-i18n="read.std" data-i18n-attr="aria-label:read.stdLabel;title:read.stdLabel"></button><button type="button" class="rs" data-rs="big" aria-pressed="false" data-i18n="read.big" data-i18n-attr="aria-label:read.bigLabel;title:read.bigLabel"></button><button type="button" class="rs" data-rs="huge" aria-pressed="false" data-i18n="read.huge" data-i18n-attr="aria-label:read.hugeLabel;title:read.hugeLabel"></button></div>
+    </div>
+    <div class="topbar read-head">
       <h1 class="set-title" data-i18n="teach.title"></h1>
-      <span class="topbar-spacer" aria-hidden="true"></span>
     </div>
     <!-- 英文介面才出現：內容目前只有中文 -->
     <p class="note teach-lang" id="teachLang" lang="en" data-i18n="teach.zhOnly" hidden></p>
     <div id="teachToc"></div>
     <article id="teachBody" class="teach-body" lang="zh-Hant" hidden></article>
+  </section>
+
+  <!-- 規則頁（作者 2026-12-12；開始頁「規則」進來，返回回到開始頁）：原來開始頁的規則卡，內容不變。
+       #rulesDraw（平手步數）、#rulesNoChase（禁止長捉開著才有）由 app.js 的 fillRules 照開始頁與設定頁現在的設定填，打開這一頁時再填一次 -->
+  <section id="rules" class="page" hidden>
+    <div class="read-bar">
+      <button type="button" id="rulesBack" class="link back" data-i18n="settings.back"></button>
+      <div class="read-size" role="group" data-i18n-attr="aria-label:read.size"><button type="button" class="rs" data-rs="std" aria-pressed="true" data-i18n="read.std" data-i18n-attr="aria-label:read.stdLabel;title:read.stdLabel"></button><button type="button" class="rs" data-rs="big" aria-pressed="false" data-i18n="read.big" data-i18n-attr="aria-label:read.bigLabel;title:read.bigLabel"></button><button type="button" class="rs" data-rs="huge" aria-pressed="false" data-i18n="read.huge" data-i18n-attr="aria-label:read.hugeLabel;title:read.hugeLabel"></button></div>
+    </div>
+    <div class="topbar read-head">
+      <h1 class="set-title" id="rulesTitle" tabindex="-1" data-i18n="start.rules"></h1>
+    </div>
+    <div class="card rules">
+      <ul>
+        <li data-i18n="rules.goal"></li>
+        <li data-i18n="rules.start"></li>
+        <li data-i18n="rules.turn"></li>
+        <li data-i18n="rules.rank"></li>
+        <li data-i18n="rules.king"></li>
+        <li data-i18n="rules.cannon"></li>
+        <li id="rulesDraw"></li>
+        <!-- 禁止長捉（規格 8.5）：設定開著時才顯示（app.js fillRules） -->
+        <li id="rulesNoChase" data-i18n="rules.noChase" hidden></li>
+      </ul>
+      <p class="rules-sub" data-i18n="rules.chainHead"></p>
+      <ul>
+        <li data-i18n="rules.chain1"></li>
+        <li data-i18n="rules.chain2"></li>
+        <li data-i18n="rules.chain3"></li>
+        <li data-i18n="rules.chain4"></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 技巧頁（作者 2026-12-12；開始頁「技巧」進來，返回回到開始頁）：原來開始頁的技巧卡，內容不變，樣子照規則頁（同一個 .rules）；字都在 i18n.js 的 tips.* -->
+  <section id="tips" class="page" hidden>
+    <div class="read-bar">
+      <button type="button" id="tipsBack" class="link back" data-i18n="settings.back"></button>
+      <div class="read-size" role="group" data-i18n-attr="aria-label:read.size"><button type="button" class="rs" data-rs="std" aria-pressed="true" data-i18n="read.std" data-i18n-attr="aria-label:read.stdLabel;title:read.stdLabel"></button><button type="button" class="rs" data-rs="big" aria-pressed="false" data-i18n="read.big" data-i18n-attr="aria-label:read.bigLabel;title:read.bigLabel"></button><button type="button" class="rs" data-rs="huge" aria-pressed="false" data-i18n="read.huge" data-i18n-attr="aria-label:read.hugeLabel;title:read.hugeLabel"></button></div>
+    </div>
+    <div class="topbar read-head">
+      <h1 class="set-title" id="tipsTitle" tabindex="-1" data-i18n="tips.title"></h1>
+    </div>
+    <div class="card rules">
+      <ul>
+        <li data-i18n="tips.t1"></li>
+        <li data-i18n="tips.t2"></li>
+        <li data-i18n="tips.t3"></li>
+        <li data-i18n="tips.t4"></li>
+        <li data-i18n="tips.t5"></li>
+        <li data-i18n="tips.t6"></li>
+        <li data-i18n="tips.t7"></li>
+        <li data-i18n="tips.t8"></li>
+        <li data-i18n="tips.t9"></li>
+        <li data-i18n="tips.t10"></li>
+      </ul>
+      <p class="tips-src" data-i18n="tips.src"></p>
+    </div>
   </section>
 </main>
 
@@ -589,7 +623,7 @@ document.write('<link rel="manifest" href="' + vurl('manifest.webmanifest') + '"
   </div>
 </div>
 <div id="toast" class="toast" role="status" aria-live="assertive" hidden></div>
-<!-- 讀屏用：認輸按第一次時念「再按一次認輸」 -->
+<!-- 讀屏用：同一盤面出現兩次、不吃不翻倒數、新解鎖的成就、「幫我挑對手」挑了哪一級時念一次（app.js）。認輸改成點一下開確認框，不再念「再按一次認輸」 -->
 <div id="srLive" class="sr-only" aria-live="polite"></div>
 <!-- 讀屏用：跟神將下的每一盤開始時念一次「對手：神將」（app.js 的 saySJ） -->
 <div id="sjSay" class="sr-only" aria-live="polite"></div>
