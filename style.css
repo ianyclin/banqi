@@ -820,7 +820,7 @@ button.teach-ch { display: block; width: 100%; min-height: 44px; padding: 0; mar
 /* 重點粗體（2026-12-12 作者：「教學的重點請粗體」；teach.js 的 **…**、app.js 的 teachText）：字重 700，顏色照內文 */
 .teach-body strong { font-weight: 700; color: inherit; }
 .tfig { margin: 8px 0 16px; display: flex; flex-direction: column; align-items: center; }
-.tfig figcaption { margin-top: 8px; font-size: calc(1.125rem * var(--rk)); line-height: 1.55; color: var(--ink-2); text-align: center; text-wrap: balance; } /* 兩行時兩行差不多長，不會只剩一兩個字掉到下一行 */
+.tfig figcaption { margin-top: 8px; font-size: calc(1.125rem * var(--rk)); line-height: 1.55; color: var(--ink-2); text-align: left; text-wrap: pretty; } /* 2026-12-13：多行靠左才好讀；一行的字幕框只跟字一樣寬，被 .tfig 置中，看起來還是置中。pretty 讓最後一行不會只剩一兩個字 */
 .tboard .cell.tq .pc::before, .tboard .cell.tf .pc::before { content: ""; position: absolute; border-radius: 50%; z-index: 1; pointer-events: none; }
 /* 圈的顏色用對局頁「走到空格的點」那個色（--move），兩側墊一圈吃子圈底下那層淡色（--cap-u），木背與漆背上都看得清楚 */
 .tboard .cell.tq .pc::before { inset: -3px; border: 2.5px dashed var(--move); box-shadow: 0 0 0 1.5px var(--cap-u), inset 0 0 0 1.5px var(--cap-u); }

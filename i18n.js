@@ -509,7 +509,7 @@
 
       // 教學頁（teach.js；2026-12-11 第一版）：設定頁「關於」上面那顆鈕進來。章節標題照教學稿的二級標題；內容只有中文（英文介面多一行 teach.zhOnly）
       'teach.title': '教學',
-      'teach.intro': '一章講一件事，圖用 App 的棋盤畫。十三章都寫好了，可以從任何一章讀起。',
+      'teach.intro': '一章講一件事，圖用 App 的棋盤畫。十三章都寫好了。剛學的話，先讀「怎麼讀這份教學」，照裡面的順序讀。',
       'teach.toc': '目錄',
       'teach.soon': '準備中',
       'teach.zhOnly': '教學內容目前只有中文。',
@@ -1035,7 +1035,7 @@
       'about.refAuthor': 'The Chain rules and the "No perpetual chase" option were set by the author.',
 
       'teach.title': 'Lessons',
-      'teach.intro': 'One idea per chapter, drawn on the game’s own board. All thirteen chapters are ready; start with any of them.',
+      'teach.intro': 'One idea per chapter, drawn on the game’s own board. All thirteen chapters are ready. New to the game? Open “How to use these lessons”; it suggests an order to read them in.',
       'teach.toc': 'Contents',
       'teach.soon': 'Coming soon',
       'teach.zhOnly': 'Lessons are in Chinese for now.',

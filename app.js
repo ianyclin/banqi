@@ -2542,8 +2542,13 @@
         el = document.createElement('table');
         el.className = 'teach-table';
         var tr = document.createElement('tr');
-        // 表頭也不拆字（320 寬時「你的」不會拆成兩行）
-        b.table.head.forEach(function (x) { var th = document.createElement('th'), sp = document.createElement('span'); th.scope = 'col'; sp.className = 'nw'; teachText(sp, x); th.appendChild(sp); tr.appendChild(th); });
+        // 表頭也不拆字（320 寬時「你的」不會拆成兩行）；2026-12-13 起表頭帶括號（「會吃掉它的（危險）」），放不下時只在「（」前面換行
+        b.table.head.forEach(function (x) {
+          var th = document.createElement('th');
+          th.scope = 'col';
+          x.split(/(?=（)/).forEach(function (part) { var sp = document.createElement('span'); sp.className = 'nw'; teachText(sp, part); th.appendChild(sp); });
+          tr.appendChild(th);
+        });
         el.appendChild(tr);
         b.table.rows.forEach(function (row) {
           var r = document.createElement('tr');
